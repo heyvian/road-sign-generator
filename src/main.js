@@ -18,6 +18,7 @@ const icons = {
   reset: '<path d="M4 11a8 8 0 1 1 2 6m-2-6V5m0 6h6"/>',
   minus: '<path d="M5 12h14"/>',
   plus: '<path d="M5 12h14m-7-7v14"/>',
+  rotate: '<path d="M5 10a7 7 0 1 1 1 7m-1-7V4m0 6h6"/>',
   fit: '<path d="M8 4H4v4m12-4h4v4M4 16v4h4m12-4v4h-4"/>',
   download: '<path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/>',
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/>',
@@ -272,18 +273,24 @@ function dimensions(sign) {
 }
 
 function renderArt(sign) {
+  frameDrag = null;
   const area = document.querySelector('#artboard');
   const workArea = document.querySelector('#work-area');
   if (mode === 'photo' && photo.view === 'source' && photo.image) {
-    const points = photo.corners.map(([x, y]) => `${x * 1000},${y * 1000}`).join(' ');
     area.innerHTML = `<div class="photo-stage">
       <div class="photo-frame" id="photo-frame">
         <img src="${escape(photo.image.src)}" alt="Source photo for reconstruction" draggable="false">
-        <svg class="corner-outline" viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-hidden="true"><polygon points="${points}" vector-effect="non-scaling-stroke"/></svg>
-        ${photo.corners.map(([x, y], index) => `<button class="corner" data-corner="${index}" style="left:${x * 100}%;top:${y * 100}%;" aria-label="Move ${['top left','top right','bottom right','bottom left'][index]} corner">${index + 1}</button>`).join('')}
+        <svg class="selection-outline" viewBox="0 0 1000 1000" preserveAspectRatio="none">
+          <line vector-effect="non-scaling-stroke" aria-hidden="true"/>
+          <polygon data-frame-control="move" tabindex="0" aria-label="Move selection frame" aria-describedby="frame-help" vector-effect="non-scaling-stroke"/>
+        </svg>
+        ${Object.entries(frameHandles).map(([edge, label]) => `<button type="button" class="frame-handle ${edge === 'rotate' ? 'rotate-handle' : ''}"
+          data-frame-control="${edge}" aria-label="${label}" aria-describedby="frame-help" title="${label}" ${photo.busy ? 'disabled' : ''}>${edge === 'rotate' ? icon('rotate', 15) : ''}</button>`).join('')}
       </div>
+      <p id="frame-help" class="frame-help">Drag to move · Pull an edge to resize · Drag the round handle to rotate</p>
       <button class="primary analyze-button" data-action="analyze" ${photo.busy ? 'disabled' : ''}>${icon('scan',17)} ${photo.busy ? 'Analyzing…' : 'Analyze photo'}</button>
     </div>`;
+    updateFrameOverlay(area.querySelector('#photo-frame'));
   } else if (mode === 'photo' && photo.view === 'rectified' && photo.result?.rectified) {
     area.innerHTML = `<div class="photo-stage rectified"><img src="${photo.result.rectified}" alt="Perspective-corrected main sign panel"></div>`;
   } else if (mode === 'photo' && !photo.result && !photo.image) {
@@ -501,7 +508,7 @@ app.addEventListener('change', (event) => {
     photo.result = null;
     sessions.photo = defaultsFor('diagram');
     photo.view = 'source';
-    photo.status = 'Review the selected panel corners, then analyze it.';
+    photo.status = 'Adjust the frame to select the panel, then analyze it.';
     render();
   }
   if (input.matches('[data-field][type=number]') && input.value && !input.validity.valid) {
@@ -555,41 +562,112 @@ app.addEventListener('drop', (event) => {
   if (event.dataTransfer.files[0]) loadPhoto(event.dataTransfer.files[0]);
 });
 
-function moveCorner(frame, index, x, y) {
-  photo.corners[index] = [Math.max(0, Math.min(1, x)), Math.max(0, Math.min(1, y))];
-  const [a, b] = photo.corners[index];
-  const button = frame.querySelector(`[data-corner="${index}"]`);
-  button.style.left = a * 100 + '%';
-  button.style.top = b * 100 + '%';
-  frame.querySelector('polygon').setAttribute('points', photo.corners.map(([x, y]) => `${x * 1000},${y * 1000}`).join(' '));
+const frameHandles = {
+  top: 'Resize height from top', bottom: 'Resize height from bottom',
+  left: 'Resize width from left', right: 'Resize width from right', rotate: 'Rotate selection frame',
+};
+const midpoint = ([x, y], [a, b]) => [(x + a) / 2, (y + b) / 2];
+let frameDrag;
+
+function updateFrameOverlay(frame) {
+  const [tl, tr, br, bl] = photo.corners;
+  const top = midpoint(tl, tr), bottom = midpoint(bl, br);
+  const out = [top[0] - bottom[0], top[1] - bottom[1]];
+  const ratio = photo.image.naturalWidth / photo.image.naturalHeight;
+  const offset = .085 / (Math.hypot(out[0] * ratio, out[1]) || 1);
+  const rotate = top.map((value, i) => value + out[i] * offset);
+  const positions = { top, bottom, left: midpoint(tl, bl), right: midpoint(tr, br), rotate };
+  frame.querySelector('polygon').setAttribute('points', photo.corners.map(([x,y]) => `${x * 1000},${y * 1000}`).join(' '));
+  const stem = frame.querySelector('line');
+  for (const [key, value] of Object.entries({ x1: top[0], y1: top[1], x2: rotate[0], y2: rotate[1] })) {
+    stem.setAttribute(key, value * 1000);
+  }
+  for (const [edge, [x, y]] of Object.entries(positions)) {
+    const control = frame.querySelector(`[data-frame-control="${edge}"]`);
+    control.style.left = `${x * 100}%`;
+    control.style.top = `${y * 100}%`;
+  }
+}
+
+function frameGeometry(frame) {
+  const { width, height, left, top } = frame.getBoundingClientRect();
+  const points = photo.corners.map(([x, y]) => [x * width, y * height]);
+  const [tl, tr, br, bl] = points;
+  const center = midpoint(midpoint(tl, br), midpoint(tr, bl));
+  const [xa, ya] = midpoint(tl, bl), [xb, yb] = midpoint(tr, br);
+  const length = Math.hypot(xb - xa, yb - ya);
+  const axis = length ? [(xb - xa) / length, (yb - ya) / length] : [1, 0];
+  return { width, height, left, top, points, center, axis };
+}
+
+function transformFrame(frame, model, control, dx, dy, angle = 0) {
+  const { width, height, points, center: [cx, cy], axis: [ux, uy] } = model;
+  let proposed;
+  if (control === 'move') {
+    const xs = points.map(([x]) => x), ys = points.map(([,y]) => y);
+    const moveX = Math.max(-Math.min(...xs), Math.min(width - Math.max(...xs), dx));
+    const moveY = Math.max(-Math.min(...ys), Math.min(height - Math.max(...ys), dy));
+    proposed = points.map(([x,y]) => [x + moveX, y + moveY]);
+  } else if (control === 'rotate') {
+    const c = Math.cos(angle), s = Math.sin(angle);
+    proposed = points.map(([x,y]) => [cx + (x-cx)*c - (y-cy)*s, cy + (x-cx)*s + (y-cy)*c]);
+  } else {
+    const horizontal = control === 'left' || control === 'right';
+    const [ax, ay] = horizontal ? [ux, uy] : [-uy, ux];
+    const sign = control === 'left' || control === 'top' ? -1 : 1;
+    const project = ([x,y]) => sign * (x * ax + y * ay);
+    const projections = points.map(project);
+    const anchor = Math.min(...projections);
+    const span = Math.max(...projections) - anchor;
+    if (!span) return;
+    const delta = Math.max(18 - span, sign * (dx * ax + dy * ay));
+    proposed = points.map(([x,y]) => {
+      const adjustment = sign * delta * (project([x,y]) - anchor) / span;
+      return [x + ax * adjustment, y + ay * adjustment];
+    });
+  }
+  if (proposed.some(([x,y]) => x < -.01 || y < -.01 || x > width + .01 || y > height + .01)) return;
+  photo.corners = proposed.map(([x,y]) => [Math.max(0, Math.min(1, x/width)), Math.max(0, Math.min(1, y/height))]);
+  updateFrameOverlay(frame);
 }
 
 app.addEventListener('pointerdown', (event) => {
-  const button = event.target.closest('[data-corner]');
-  if (!button || photo.busy) return;
-  button.setPointerCapture(event.pointerId);
+  const control = event.target.closest('[data-frame-control]');
+  if (!control || photo.busy || frameDrag || event.button !== 0) return;
+  const frame = control.closest('#photo-frame');
+  const geometry = frameGeometry(frame);
+  if (!geometry.width || !geometry.height) return;
+  frameDrag = { frame, control: control.dataset.frameControl, geometry, id: event.pointerId,
+    x: event.clientX, y: event.clientY };
+  control.setPointerCapture(event.pointerId);
 });
+
 app.addEventListener('pointermove', (event) => {
-  const button = event.target.closest('[data-corner]');
-  if (!button?.hasPointerCapture(event.pointerId) || photo.busy) return;
-  const frame = button.closest('#photo-frame');
-  const rect = frame.getBoundingClientRect();
-  moveCorner(frame, Number(button.dataset.corner), (event.clientX - rect.left) / rect.width, (event.clientY - rect.top) / rect.height);
+  if (frameDrag?.id !== event.pointerId || photo.busy) return;
+  const { frame, control, geometry, x, y } = frameDrag;
+  const cx = geometry.left + geometry.center[0], cy = geometry.top + geometry.center[1];
+  const angle = Math.atan2(event.clientY - cy, event.clientX - cx) - Math.atan2(y - cy, x - cx);
+  transformFrame(frame, geometry, control, event.clientX - x, event.clientY - y, angle);
 });
+
+app.addEventListener('lostpointercapture', (event) => {
+  if (frameDrag?.id === event.pointerId) frameDrag = null;
+});
+
 app.addEventListener('keydown', (event) => {
   if (event.target.id === 'drop-area' && ['Enter', ' '].includes(event.key)) {
     event.preventDefault();
     document.querySelector('#photo-file').click();
   }
-  const button = event.target.closest('[data-corner]');
+  const control = event.target.closest('[data-frame-control]');
   const offsets = { ArrowUp: [0,-1], ArrowDown: [0,1], ArrowLeft: [-1,0], ArrowRight: [1,0] };
-  if (!button || !offsets[event.key] || photo.busy) return;
+  if (!control || !offsets[event.key] || photo.busy) return;
   event.preventDefault();
-  const index = Number(button.dataset.corner);
-  const [x, y] = photo.corners[index];
+  const frame = control.closest('#photo-frame');
   const [dx, dy] = offsets[event.key];
-  const step = event.shiftKey ? 0.02 : 0.004;
-  moveCorner(button.closest('#photo-frame'), index, x + dx * step, y + dy * step);
+  const step = event.shiftKey ? 10 : 2;
+  transformFrame(frame, frameGeometry(frame), control.dataset.frameControl, dx * step, dy * step,
+    (dx || dy) * step * Math.PI / 180);
 });
 window.addEventListener('resize', () => { if (currentSign) renderArt(currentSign); });
 render();

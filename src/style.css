@@ -184,10 +184,16 @@ h1, h2, h3, p { margin: 0; }
 .photo-stage { display: grid; justify-items: center; gap: 14px; }
 .photo-frame { position: relative; }
 .photo-frame > img, .rectified > img { width: auto; height: auto; max-width: min(42vw, 600px); max-height: clamp(220px, 32vh, 370px); display: block; border-radius: 5px; box-shadow: 0 8px 18px #233a2f2e; }
-.corner-outline { width: 100%; height: 100%; position: absolute; inset: 0; pointer-events: none; }
-.corner-outline polygon { stroke: #e4fb78; fill: #152d2430; stroke-width: 2px; }
-.corner { display: grid; place-items: center; position: absolute; transform: translate(-50%, -50%); z-index: 1; touch-action: none; width: 21px; height: 21px; padding: 0; border: 2px solid #244833; border-radius: 50%; background: #e4fb78; color: #1b4a2e; font: 500 10px var(--mono); cursor: grab; }
-.corner:active { cursor: grabbing; }
+.selection-outline { width: 100%; height: 100%; position: absolute; inset: 0; pointer-events: none; }
+.selection-outline line, .selection-outline polygon { stroke: #e4fb78; stroke-width: 2px; }
+.selection-outline polygon { pointer-events: auto; touch-action: none; fill: #1f41232d; cursor: grab; }
+.selection-outline polygon:active, .rotate-handle:active { cursor: grabbing; }
+.frame-handle { position: absolute; transform: translate(-50%, -50%); z-index: 1; touch-action: none;
+  width: 19px; height: 19px; padding: 0; border: 2px solid #244833; border-radius: 5px; background: #e4fb78; }
+.frame-handle[data-frame-control="left"], .frame-handle[data-frame-control="right"] { cursor: ew-resize; }
+.frame-handle[data-frame-control="top"], .frame-handle[data-frame-control="bottom"] { cursor: ns-resize; }
+.frame-handle.rotate-handle { width: 25px; height: 25px; border-radius: 50%; display: grid; place-items: center; cursor: grab; color: #244833; }
+.frame-help { font-size: 10px; line-height: 1.4; text-align: center; color: #5c7063; margin: 0; }
 .analyze-button { min-height: 35px; }
 .empty-stage { text-align: center; max-width: 320px; display: grid; justify-items: center; gap: 10px; }
 .empty-stage > div { width: 58px; height: 58px; display: grid; place-items: center; border: 1px solid #d5e4d4; background: #f5f8f2; color: #3a6b4e; border-radius: 13px; }

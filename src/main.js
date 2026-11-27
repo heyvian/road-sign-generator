@@ -34,6 +34,18 @@ function icon(name, size = 18) {
 }
 
 const app = document.querySelector('#app');
+const revision = /^[0-9a-f]{40}$/.test(__BUILD_REVISION__) ? __BUILD_REVISION__ : '';
+const buildDate = __BUILT_AT__ ? new Intl.DateTimeFormat('en-CA', { dateStyle: 'medium' })
+  .format(new Date(__BUILT_AT__)) : '';
+
+function releaseLabel() {
+  const commit = revision
+    ? `<a href="https://github.com/heyvian/road-sign-generator/commit/${revision}" aria-label="View build commit ${revision.slice(0, 7)}">${revision.slice(0, 7)}</a>`
+    : '';
+  const built = buildDate ? `<time datetime="${__BUILT_AT__}" title="${__BUILT_AT__}">Built ${buildDate}</time>` : '';
+  return `<span class="release-label">v${__APP_VERSION__}${commit ? ` · ${commit}` : ''}${built ? ` · ${built}` : ' · Development'}</span>`;
+}
+
 const format = (n) => new Intl.NumberFormat('en-CA', { maximumFractionDigits: 1 }).format(n);
 const escape = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const sessions = { design: defaultsFor('a1'), photo: defaultsFor('diagram') };
@@ -234,7 +246,7 @@ function render() {
       ${stageMarkup()}
       ${configPanel()}
     </div>
-    <footer class="site-footer"><span>Alberta Sign Studio</span><span>Orthographic geometry · SVG / OBJ + MTL</span></footer>
+    <footer class="site-footer"><span>Alberta Sign Studio</span>${releaseLabel()}</footer>
   </main>
   <dialog id="dialog"></dialog><div id="toast" role="status"></div>`;
   updateSign();

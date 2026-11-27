@@ -167,7 +167,8 @@ h1, h2, h3, p { margin: 0; }
 .primary svg:last-child:not(:first-child) { margin-left: auto; }
 .full { width: 100%; }
 .site-footer { display: flex; justify-content: space-between; color: #63766a; font-size: 10px; font-weight: 700; padding: 15px 0 18px; gap: 8px; }
-.site-footer span:last-child { font-family: var(--mono); font-weight: 400; text-align: right; }
+.release-label { font-family: var(--mono); font-weight: 400; text-align: right; }
+.release-label a { text-decoration: underline; text-underline-offset: 2px; }
 
 .photo-side { display: flex; flex-direction: column; gap: 10px; padding: 12px; }
 .drop-target { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 15px 4px; border: 1px dashed #a6bda9; border-radius: 8px; text-align: center; background: #f4f8f1; cursor: pointer; }

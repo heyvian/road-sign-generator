@@ -23,7 +23,8 @@ export async function readPhoto(blob) {
   }
 }
 
-const green = (r, g, b) => g > 40 && g - r > 21 && (g - b > 8 && g - b < (g - r) * 1.65 || b - r > 24 && g >= b * .87);
+const green = (r, g, b) => g > 40 && g - r > Math.max(21, g * .31)
+  && (g - b > 8 && g - b < (g - r) * 1.65 || b - r > 24 && g >= b * .87);
 
 function cross(o, a, b) {
   return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
@@ -224,6 +225,23 @@ function crop(source, [x0, y0, x1, y1], predicate) {
   context.fillRect(0, 0, output.width, output.height);
   context.drawImage(source, x, y, width, height, pad, pad, width, height);
   const pixels = context.getImageData(pad, pad, width, height);
+  if (predicate === 'adaptive-light' || predicate === 'adaptive-dark') {
+    const histogram = new Uint32Array(256);
+    const isDark = predicate === 'adaptive-dark';
+    for (let i = 0; i < pixels.data.length; i += 4) histogram[pixels.data[i]]++;
+    const total = width * height;
+    const sum = histogram.reduce((acc, count, value) => acc + count * value, 0);
+    let best = -1, threshold = 128, accumulated = 0, lower = 0;
+    for (let value = 0; value < histogram.length; value++) {
+      lower += histogram[value];
+      accumulated += histogram[value] * value;
+      if (!lower || lower === total) continue;
+      const difference = accumulated / lower - (sum - accumulated) / (total - lower);
+      const variance = lower * (total - lower) * difference ** 2;
+      if (variance > best) { best = variance; threshold = value; }
+    }
+    predicate = (red) => isDark ? red <= threshold : red > threshold;
+  }
   for (let i = 0; i < pixels.data.length; i += 4) {
     const [r, g, b] = [pixels.data[i], pixels.data[i + 1], pixels.data[i + 2]];
     const value = predicate(r, g, b) ? 0 : 255;
@@ -328,7 +346,7 @@ export async function analyzePhoto(image, corners, selection, progress) {
     const read = async (source, rectangle, kind, segmentationMode = PSM.SINGLE_LINE, layout = false) => {
       const route = kind === 'route' || kind === 'light-route';
       await worker.setParameters({ tessedit_pageseg_mode: segmentationMode, tessedit_char_whitelist: route ? '0123456789' : '' });
-      const ink = kind === 'route' || kind === 'dark' ? darkInk : kind === 'exit'
+      const ink = kind.startsWith('adaptive-') ? kind : kind === 'route' || kind === 'dark' ? darkInk : kind === 'exit'
         ? (r, g, b) => Math.min(r, g, b) > 165 && !green(r, g, b) : whiteInk;
       const { data: result } = await worker.recognize(crop(source, rectangle, ink), {}, { text: true, blocks: layout });
       return { text: clean(result.text), confidence: result.confidence, blocks: result.blocks };
@@ -352,9 +370,23 @@ export async function analyzePhoto(image, corners, selection, progress) {
         const ink = outline.background === 'white' ? 'dark' : 'probe';
         const sparse = await read(output, layoutInset, ink, PSM.SPARSE_TEXT, true);
         let legend = positionedLegend(sparse.blocks, output, layoutInset);
-        if (!legend.length) {
-          const block = await read(output, layoutInset, ink, PSM.SINGLE_BLOCK, true);
-          legend = positionedLegend(block.blocks, output, layoutInset);
+        const adaptiveInk = outline.background === 'white' ? 'adaptive-dark' : 'adaptive-light';
+        const alternate = await read(output, layoutInset, adaptiveInk, PSM.SPARSE_TEXT, true);
+        const alternateLegend = positionedLegend(alternate.blocks, output, layoutInset);
+        const quality = (rows) => rows.reduce((total, row) =>
+          total + Math.min(30, row.text.length) * Math.max(0, row.confidence - 42), 0);
+        if (quality(alternateLegend) > quality(legend)) legend = alternateLegend;
+        if (quality(legend) < 100) {
+          const block = await read(output, layoutInset, adaptiveInk, PSM.SINGLE_BLOCK, true);
+          const blockLegend = positionedLegend(block.blocks, output, layoutInset);
+          if (quality(blockLegend) > quality(legend)) legend = blockLegend;
+        }
+        const knownDistances = legend.filter((row) => /^\d+(?:\.\d+)?\s+km$/i.test(row.text));
+        if (knownDistances.length >= 2) {
+          legend = legend.map((row) => /^\d+(?:\.\d+)?\s+xm$/i.test(row.text)
+            && knownDistances.some((distance) => Math.abs(distance.x + distance.width - row.x - row.width) < .08)
+            ? { ...row, text: row.text.replace(/xm$/i, 'km'), confidence: Math.min(71, row.confidence) }
+            : row);
         }
         const symbols = positionedSymbols(output, outline.background, legend);
         for (const arrow of symbols.arrows) {
@@ -406,7 +438,10 @@ export async function analyzePhoto(image, corners, selection, progress) {
       for (const side of ['right', 'left']) {
         const bounds = exitTabBox(above, side);
         if (!bounds) continue;
-        const exit = await read(above.output, bounds, 'exit');
+        const [left, top, right, bottom] = bounds;
+        const padded = [Math.max(0, left - .008), Math.max(0, top - .017),
+          Math.min(1, right + .014), Math.min(above.extra / above.output.height, bottom + .008)];
+        const exit = await read(above.output, padded, 'exit');
         result.exit = exit.text.match(/(?:EXIT\s*)?(\d{1,3}[A-Z]?)\b/i)?.[1] || '';
         confidences.exit = result.exit ? exit.confidence : 0;
         if (result.exit) {

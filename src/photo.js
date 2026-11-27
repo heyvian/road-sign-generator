@@ -357,6 +357,7 @@ function diagramArrow(source) {
   const width = Math.round(w * 0.16), height = Math.round(h * 0.67);
   const data = source.getContext('2d').getImageData(x, y, width, height).data;
   let first = height, last = 0, left = width, right = 0;
+  let streak = 0, longest = 0;
   for (let row = 0; row < height; row++) {
     let count = 0;
     for (let col = 1; col < width - 1; col++) {
@@ -366,9 +367,13 @@ function diagramArrow(source) {
       right = Math.max(right, col);
       count++;
     }
-    if (count > width * 0.04) { first = Math.min(first, row); last = row; }
+    if (count > width * 0.04) {
+      first = Math.min(first, row);
+      last = row;
+      longest = Math.max(longest, ++streak);
+    } else streak = 0;
   }
-  if (last - first < height * 0.32 || right - left < width * 0.1) return { value: 'none', confidence: 0 };
+  if (longest < height * .32 || last - first < height * .32 || right - left < width * .1) return { value: 'none', confidence: 0 };
   const wings = [0, 0];
   for (let row = first; row < first + (last - first) * 0.25; row++) {
     for (let col = 1; col < width - 1; col++) {
@@ -415,13 +420,76 @@ export async function analyzePhoto(image, corners, selection, progress) {
   ]).finally(() => clearTimeout(startupTimeout));
   try {
     const read = async (source, rectangle, kind, segmentationMode = PSM.SINGLE_LINE, layout = false) => {
-      const route = kind === 'route' || kind === 'light-route' || kind === 'number';
+      const route = kind === 'route' || kind === 'light-route' || kind === 'dim-route' || kind === 'number';
       await worker.setParameters({ tessedit_pageseg_mode: segmentationMode, tessedit_char_whitelist: route ? '0123456789' : '' });
-      const ink = kind === 'number' ? 'adaptive-dark' : kind.startsWith('adaptive-') ? kind : kind === 'route' || kind === 'dark' ? darkInk : kind === 'exit'
+      const ink = kind === 'dim-route' ? 'adaptive-light' : kind === 'number' ? 'adaptive-dark' : kind.startsWith('adaptive-') ? kind : kind === 'route' || kind === 'dark' ? darkInk : kind === 'exit'
         ? (r, g, b) => Math.min(r, g, b) > 165 && !green(r, g, b) : whiteInk;
       const { data: result } = await worker.recognize(crop(source, rectangle, ink), {}, { text: true, blocks: layout });
       return { text: clean(result.text), confidence: result.confidence, blocks: result.blocks };
     };
+    async function adaptive(outline = inspectPanel(output)) {
+      const layoutInset = [.009, .025, .991, .975];
+      const ink = outline.background === 'white' ? 'dark' : 'probe';
+      const sparse = await read(output, layoutInset, ink, PSM.SPARSE_TEXT, true);
+      let legend = positionedLegend(sparse.blocks, output, layoutInset);
+      const adaptiveInk = outline.background === 'white' ? 'adaptive-dark' : 'adaptive-light';
+      const alternate = await read(output, layoutInset, adaptiveInk, PSM.SPARSE_TEXT, true);
+      const alternateLegend = positionedLegend(alternate.blocks, output, layoutInset);
+      const quality = (rows) => rows.reduce((total, row) =>
+        total + Math.min(30, row.text.length) * Math.max(0, row.confidence - 42), 0);
+      if (quality(alternateLegend) > quality(legend)) legend = alternateLegend;
+      if (quality(legend) < 100) {
+        const block = await read(output, layoutInset, adaptiveInk, PSM.SINGLE_BLOCK, true);
+        const blockLegend = positionedLegend(block.blocks, output, layoutInset);
+        if (quality(blockLegend) > quality(legend)) legend = blockLegend;
+      }
+      const knownDistances = legend.filter((row) => /^\d+(?:\.\d+)?\s+km$/i.test(row.text));
+      if (knownDistances.length >= 2) {
+        legend = legend.map((row) => /^\d+(?:\.\d+)?\s+xm$/i.test(row.text)
+          && knownDistances.some((distance) => Math.abs(distance.x + distance.width - row.x - row.width) < .08)
+          ? { ...row, text: row.text.replace(/xm$/i, 'km'), confidence: Math.min(71, row.confidence) }
+          : row);
+      }
+      const symbols = positionedSymbols(output, outline.background, legend);
+      const cardinal = legend.find((row) => /^(NORTH|SOUTH|EAST|WEST)$/i.test(row.text) && row.y < .24 && row.x > .40);
+      if (outline.background === 'green' && cardinal) {
+        const recovered = positionedSymbols(output, 'green', legend, .7, true);
+        if (!symbols.shields.length) symbols.shields.push(...recovered.shields.filter((shield) =>
+          shield.x + shield.width < cardinal.x && shield.y < .18 && shield.height < .40));
+        if (!symbols.arrows.some((arrow) => arrow.direction === 'down')) {
+          symbols.arrows.push(...recovered.arrows.filter((arrow) => arrow.direction === 'down'
+            && arrow.y > .77 && Math.abs(arrow.x + arrow.width / 2 - .5) < .20));
+        }
+      }
+      for (const arrow of symbols.arrows) {
+        const arrowOnly = /^[-–<>^TtIilv]$/;
+        legend = legend.flatMap((row) => {
+          const sameLine = arrow.y < row.y + row.height && arrow.y + arrow.height > row.y;
+          if (!sameLine || Math.abs(row.x - arrow.x) > arrow.width * .25) return [row];
+          const [first, ...remainder] = row.text.split(' ');
+          const insideArrow = row.x + row.width <= arrow.x + arrow.width * 1.12
+            && row.y >= arrow.y - arrow.height * .16 && row.y + row.height <= arrow.y + arrow.height * 1.16;
+          if (insideArrow && arrow.score >= .89) return [];
+          if (!arrowOnly.test(first)) return [row];
+          if (!remainder.length) return [];
+          const left = arrow.x + arrow.width;
+          return [{ ...row, text: remainder.join(' '), x: left, width: Math.max(.03, row.x + row.width - left) }];
+        });
+      }
+      for (const shield of symbols.shields) {
+        const numberBox = [shield.x + .11 * shield.width, shield.y + .11 * shield.height,
+          shield.x + .89 * shield.width, shield.y + .69 * shield.height];
+        const number = await read(output, numberBox,
+          shield.dim ? 'dim-route' : outline.background === 'white' ? 'route' : 'light-route', PSM.SINGLE_WORD);
+        shield.number = number.text.replace(/\D/g, '').slice(0, 3);
+        if (shield.number) {
+          legend = legend.filter((row) => row.x < shield.x || row.x + row.width > shield.x + shield.width
+            || row.y < shield.y || row.y + row.height > shield.y + shield.height);
+        }
+      }
+      return { template: 'adaptive', values: { legend: distanceColumns(legend), ...outline, ...symbols }, confidences: {}, aspect,
+        rectified: output.toDataURL('image/jpeg', 0.9) };
+    }
     let template = selection;
     if (selection === 'auto' || selection === 'adaptive' || selection === 'assembly') {
       const assembly = selection === 'adaptive' ? null : await routeAssembly(output, aspect, read, PSM);
@@ -441,56 +509,7 @@ export async function analyzePhoto(image, corners, selection, progress) {
       if (selection === 'auto' && isJunction) template = aspect > 1.97 ? 'a3' : aspect > 1.29 ? 'a2' : 'a1';
       else if (selection === 'auto' && isDiagram) template = 'diagram';
       else {
-        const layoutInset = [.009, .025, .991, .975];
-        const ink = outline.background === 'white' ? 'dark' : 'probe';
-        const sparse = await read(output, layoutInset, ink, PSM.SPARSE_TEXT, true);
-        let legend = positionedLegend(sparse.blocks, output, layoutInset);
-        const adaptiveInk = outline.background === 'white' ? 'adaptive-dark' : 'adaptive-light';
-        const alternate = await read(output, layoutInset, adaptiveInk, PSM.SPARSE_TEXT, true);
-        const alternateLegend = positionedLegend(alternate.blocks, output, layoutInset);
-        const quality = (rows) => rows.reduce((total, row) =>
-          total + Math.min(30, row.text.length) * Math.max(0, row.confidence - 42), 0);
-        if (quality(alternateLegend) > quality(legend)) legend = alternateLegend;
-        if (quality(legend) < 100) {
-          const block = await read(output, layoutInset, adaptiveInk, PSM.SINGLE_BLOCK, true);
-          const blockLegend = positionedLegend(block.blocks, output, layoutInset);
-          if (quality(blockLegend) > quality(legend)) legend = blockLegend;
-        }
-        const knownDistances = legend.filter((row) => /^\d+(?:\.\d+)?\s+km$/i.test(row.text));
-        if (knownDistances.length >= 2) {
-          legend = legend.map((row) => /^\d+(?:\.\d+)?\s+xm$/i.test(row.text)
-            && knownDistances.some((distance) => Math.abs(distance.x + distance.width - row.x - row.width) < .08)
-            ? { ...row, text: row.text.replace(/xm$/i, 'km'), confidence: Math.min(71, row.confidence) }
-            : row);
-        }
-        const symbols = positionedSymbols(output, outline.background, legend);
-        for (const arrow of symbols.arrows) {
-          const arrowOnly = /^[-–<>^TtIilv]$/;
-          legend = legend.flatMap((row) => {
-            const sameLine = arrow.y < row.y + row.height && arrow.y + arrow.height > row.y;
-            if (!sameLine || Math.abs(row.x - arrow.x) > arrow.width * .25) return [row];
-            const [first, ...remainder] = row.text.split(' ');
-            const insideArrow = row.x + row.width <= arrow.x + arrow.width * 1.12
-              && row.y >= arrow.y - arrow.height * .16 && row.y + row.height <= arrow.y + arrow.height * 1.16;
-            if (insideArrow && arrow.score >= .89) return [];
-            if (!arrowOnly.test(first)) return [row];
-            if (!remainder.length) return [];
-            const left = arrow.x + arrow.width;
-            return [{ ...row, text: remainder.join(' '), x: left, width: Math.max(.03, row.x + row.width - left) }];
-          });
-        }
-        for (const shield of symbols.shields) {
-          const numberBox = [shield.x + .11 * shield.width, shield.y + .11 * shield.height,
-            shield.x + .89 * shield.width, shield.y + .69 * shield.height];
-          const number = await read(output, numberBox, outline.background === 'white' ? 'route' : 'light-route', PSM.SINGLE_WORD);
-          shield.number = number.text.replace(/\D/g, '').slice(0, 3);
-          if (shield.number) {
-            legend = legend.filter((row) => row.x < shield.x || row.x + row.width > shield.x + shield.width
-              || row.y < shield.y || row.y + row.height > shield.y + shield.height);
-          }
-        }
-        return { template: 'adaptive', values: { legend: distanceColumns(legend), ...outline, ...symbols }, confidences: {}, aspect,
-          rectified: output.toDataURL('image/jpeg', 0.9) };
+        return await adaptive(outline);
       }
     }
     progress('Reading sign fields…');
@@ -533,6 +552,9 @@ export async function analyzePhoto(image, corners, selection, progress) {
     const number = result.distance.match(/\d+(?:\.\s*\d+)?/);
     result.distance = (distance?.[1] || number?.[0] || '').replace(/\s/g, '');
     result.unit = distance?.[2].toLowerCase() || (Number(result.distance) >= 100 ? 'm' : 'km');
+    if (selection === 'auto' && template === 'diagram' && (!result.direction || !result.distance || !result.route)) {
+      return await adaptive();
+    }
     return { template, values: result, confidences, aspect, rectified: output.toDataURL('image/jpeg', 0.9) };
   } finally {
     await worker.terminate();
@@ -698,13 +720,14 @@ function positionedLegend(blocks, source, inset) {
   })).filter((row) => !(row.height < .019 && (row.x < .035 || row.x + row.width > .965)));
 }
 
-function positionedSymbols(source, background, legend, arrowThreshold = .7) {
+function positionedSymbols(source, background, legend, arrowThreshold = .7, dim = false) {
   const { width, height } = source;
   const context = source.getContext('2d');
   const rgba = context.getImageData(0, 0, width, height).data;
-  const ink = background === 'white' ? darkInk : whiteInk;
+  const ink = dim ? (r, g, b) => r > 73 && g - r < 46 && b - r < 38
+    : background === 'white' ? darkInk : whiteInk;
   const widthPadding = Math.round(width * .025);
-  const heightPadding = Math.round(height * .045);
+  const heightPadding = Math.round(height * (dim ? .006 : .045));
   const mask = new Uint8Array(width * height);
   const dividers = [];
   let dividerStart = -1;
@@ -754,25 +777,26 @@ function positionedSymbols(source, background, legend, arrowThreshold = .7) {
       const index = queue[i];
       reference[(Math.floor(index / width) - top) * w + index % width - left] = 1;
     }
-    if (shields.length < 8 && h / w > .8 && h / w < 1.2 && h > height * .15 && end < .25 * w * h
-      && looksLikeShield(reference, w, h)) {
-      shields.push({ x, y, width: spanX, height: spanY, number: '' });
+    if (shields.length < 8 && h / w > .8 && h / w < (dim ? 1.42 : 1.2) && h > height * .15
+      && end < (dim ? .40 : .25) * w * h && looksLikeShield(reference, w, h, dim)) {
+      shields.push({ x, y, width: spanX, height: spanY, number: '', dim });
       continue;
     }
     const overlapsText = legend.some((row) => x + spanX * .55 > row.x && x + spanX * .45 < row.x + row.width
       && y + spanY * .55 > row.y && y + spanY * .45 < row.y + row.height
       && !(Math.abs(row.x - x) <= spanX * .25 && /^[-–<>^TtIilv](?: |$)/.test(row.text)));
-    let best = arrowThreshold;
+    let best = dim && y > .77 ? .58 : arrowThreshold;
     let direction;
     for (const [candidate, points] of templates) {
       let overlap = 0, union = 0;
       for (let sy = 0; sy < 20; sy++) {
         for (let sx = 0; sx < 20; sx++) {
           const px = (sx + .5) / 20, py = (sy + .5) / 20;
+          const shapeY = dim && candidate === 'down' && y + spanY > .97 ? py * .76 : py;
           let inside = false;
           for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
             const [ax, ay] = points[i], [bx, by] = points[j];
-            if ((ay > py) !== (by > py) && px < (bx - ax) * (py - ay) / (by - ay) + ax) inside = !inside;
+            if ((ay > shapeY) !== (by > shapeY) && px < (bx - ax) * (shapeY - ay) / (by - ay) + ax) inside = !inside;
           }
           const actual = reference[Math.floor(py * h) * w + Math.floor(px * w)];
           if (actual && inside) overlap++;
@@ -789,9 +813,9 @@ function positionedSymbols(source, background, legend, arrowThreshold = .7) {
   return { arrows, shields, dividers: dividers.slice(0, 12) };
 }
 
-function looksLikeShield(pixels, width, height) {
+function looksLikeShield(pixels, width, height, dim) {
   const points = [[.015,.018],[.985,.018],[.985,.72],[.5,.98],[.015,.72]];
-  const sampleRadius = Math.max(1, Math.round(Math.min(width, height) * .049));
+  const sampleRadius = Math.max(1, Math.round(Math.min(width, height) * (dim ? .078 : .049)));
   let hits = 0;
   let total = 0;
   for (let i = 0; i < points.length; i++) {
@@ -811,5 +835,5 @@ function looksLikeShield(pixels, width, height) {
       total++;
     }
   }
-  return hits / total >= .89;
+  return hits / total >= (dim ? .79 : .89);
 }

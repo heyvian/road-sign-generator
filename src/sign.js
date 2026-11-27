@@ -4,6 +4,7 @@ import fontUrl from '@fontsource/barlow-semi-condensed/files/barlow-semi-condens
 import catalogue from './catalogue.json';
 import manual from './manual.json';
 import scaledArrows from './scaled-arrows.json';
+import routeAssembly from './route-assembly.json';
 
 export const templates = {
   a1: {
@@ -336,54 +337,97 @@ export function arrowVertices(direction) {
   return flatten(scaledArrows.directions[direction])[0];
 }
 
+const markerHeight = routeAssembly.markers.oval.height;
+const markerWidth = routeAssembly.markers.oval.width;
+const tabHeight = routeAssembly.arrows.white.up.height;
+const plaqueGap = 12;
+
+export function routeAssemblyDimensions(upper) {
+  return {
+    width: markerWidth * 2 + plaqueGap,
+    height: markerHeight + tabHeight * 2 + plaqueGap * 2
+      + (upper ? markerHeight + tabHeight + plaqueGap * 2 : 0),
+  };
+}
+
 function drawRouteAssembly(state, width, height, thickness, lettering) {
   const paths = [], panels = [];
-  const gutter = width * .012;
-  const columnWidth = (width - gutter) / 2;
-  for (const [index, column] of state.columns.entries()) {
-    const x = index * (columnWidth + gutter);
-    const panelColor = column.green ? 'green' : 'white';
-    const ink = column.green ? 'white' : 'black';
-    const place = (path, y, h) => path.map(([op, ...values]) => [op, ...values.map((n, i) =>
-      i % 2 ? y + n * h : x + n * columnWidth)]);
-    function plaque(top, amount) {
-      const y = top * height, h = amount * height;
-      const radius = Math.min(h, columnWidth) * .07;
-      const edge = Math.min(h, columnWidth) * .025;
-      panels.push([x, y, columnWidth, h, radius]);
-      paths.push({ material: panelColor, path: roundedRectangle(x, y, columnWidth, h, radius), depth: 0 });
-      paths.push({ material: ink, path: [
-        ...roundedRectangle(x, y, columnWidth, h, radius),
-        ...roundedRectangle(x + edge, y + edge, columnWidth - 2 * edge, h - 2 * edge, radius - edge),
-      ] });
-      return [y, h];
+  const drawings = new Set();
+  const nominal = routeAssemblyDimensions(state.upper);
+  const scaleX = width / nominal.width, scaleY = height / nominal.height;
+  const columnWidth = markerWidth * scaleX;
+  const markerH = markerHeight * scaleY, tabH = tabHeight * scaleY, gap = plaqueGap * scaleY;
+
+  function plaque(x, y, h, color, drawing) {
+    if (drawing) {
+      drawings.add(drawing.code);
+      const place = (path) => path.map(([op, ...values]) => [op, ...values.map((value, i) =>
+        i % 2 ? y + value * h : x + value * columnWidth)]);
+      const outline = place(drawing.outline);
+      panels.push([x, y, columnWidth, h, 0, outline]);
+      paths.push({ material: 'white', path: outline, depth: 0 });
+      for (const [material, path] of drawing.layers) paths.push({ material, path: place(path) });
+      return;
     }
-    function label(value, base, cap, centerX, maximum, series) {
-      const matchingContrast = series === 'routes' ? ink === 'black' : ink === 'white';
-      const outlines = center(textPath(lettering, value, cap, 0, .11, series, matchingContrast));
-      const [lo, hi] = bounds(outlines);
-      const fit = Math.min(1, maximum / (hi - lo || 1));
-      paths.push(...outlines.map((path) => ({ material: ink, path: transform(path, fit, centerX, base) })));
-    }
-    const [markerY, markerH] = plaque(0, .492);
-    const marker = column.green && column.route === '1' ? 'trans1' : column.green && column.route === '16' ? 'trans16'
-      : !column.green && Number(column.route) >= 500 ? 'oval' : 'shield';
-    if (!column.green || marker.startsWith('trans')) {
-      lettering.add('drawing');
-      paths.push(...manual.assemblies[marker].map(([material, path]) => ({ material, path: place(path, markerY, markerH) })));
-    }
-    if (!marker.startsWith('trans')) label(column.route, markerY + markerH * .76, markerH * .26, x + columnWidth / 2, columnWidth * .76, 'routes');
-    const [directionY, directionH] = plaque(.507, .229);
-    label(column.direction, directionY + directionH * .75, directionH * .54, x + columnWidth / 2, columnWidth * .86, 'small');
-    const [arrowY, arrowH] = plaque(.751, .249);
-    const arrow = scaledArrows.directions[column.arrow];
-    if (arrow) {
-      const arrowW = columnWidth * (['up','down'].includes(column.arrow) ? .39 : .66);
-      paths.push({ material: ink, path: arrow.map(([op, ...values]) => [op, ...values.map((n, i) => i % 2
-        ? arrowY + arrowH * (.16 + n * .68) : x + (columnWidth - arrowW) / 2 + n * arrowW)]) });
+    const radius = Math.min(h, columnWidth) * .07;
+    const edge = Math.min(h, columnWidth) * .032;
+    const outline = roundedRectangle(x, y, columnWidth, h, radius);
+    const inner = roundedRectangle(x + edge, y + edge, columnWidth - 2 * edge, h - 2 * edge, radius - edge);
+    panels.push([x, y, columnWidth, h, radius]);
+    paths.push({ material: 'white', path: outline, depth: 0 },
+      { material: color === 'green' ? 'green' : 'black', path: color === 'green' ? inner : [...outline, ...inner] });
+  }
+
+  function label(value, base, cap, x, maximum, series, color) {
+    const matchingContrast = series === 'routes' ? color === 'black' : color === 'white';
+    const outlines = center(textPath(lettering, value, cap, 0, .11, series, matchingContrast));
+    const [lo, hi] = bounds(outlines);
+    const fit = Math.min(1, maximum * columnWidth / (hi - lo || 1));
+    paths.push(...outlines.map((path) => ({ material: color, path: transform(path, fit, x + columnWidth / 2, base) })));
+  }
+
+  function marker(column, x, y) {
+    const { green, route } = column;
+    const symbol = green ? ({ 1: 'trans1', 16: 'trans16' })[route]
+      : Number(route) >= 500 ? 'oval' : route === '3' ? 'crowsnest' : route?.length === 3 ? 'wide' : 'shield';
+    plaque(x, y, markerH, green ? 'green' : 'white', routeAssembly.markers[symbol]);
+    if (symbol) lettering.add('drawing');
+    if (!['trans1', 'trans16', 'crowsnest'].includes(symbol)) {
+      const [baseline, cap] = symbol === 'oval' ? [.761, .222] : symbol === 'wide' ? [.713, .266] : [.752, .335];
+      label(route, y + markerH * baseline, markerH * cap, x, .62, 'routes', green ? 'white' : 'black');
     }
   }
-  return { width, height, panelHeight: height, border: 0, radius: 0, paths, panels, photoDerived: true, adaptive: true, thickness };
+
+  function arrowTab(direction, x, y, color) {
+    const drawing = routeAssembly.arrows[color][direction];
+    plaque(x, y, tabH, color, drawing);
+    const arrow = scaledArrows.directions[direction];
+    if (!drawing && arrow) {
+      const arrowW = columnWidth * .39;
+      paths.push({ material: color === 'green' ? 'white' : 'black', path: arrow.map(([op, ...values]) =>
+        [op, ...values.map((n, i) => i % 2 ? y + tabH * (.16 + n * .68) : x + (columnWidth - arrowW) / 2 + n * arrowW)]) });
+    }
+  }
+
+  const lowerY = state.upper ? markerH + tabH + gap * 2 : 0;
+  if (state.upper) {
+    const x = (width - columnWidth) / 2;
+    marker(state.upper, x, 0);
+    arrowTab(state.upper.arrow, x, markerH + gap, 'white');
+  }
+  for (const [index, column] of state.columns.entries()) {
+    const x = index * (markerWidth + plaqueGap) * scaleX;
+    const color = column.green ? 'green' : 'white';
+    const directionY = lowerY + markerH + gap;
+    const drawing = routeAssembly.directions[color][column.direction];
+    marker(column, x, lowerY);
+    plaque(x, directionY, tabH, color, drawing);
+    if (drawing) lettering.add('drawing');
+    else label(column.direction, directionY + tabH * .72, tabH * .44, x, .86, 'small', column.green ? 'white' : 'black');
+    arrowTab(column.arrow, x, directionY + tabH + gap, color);
+  }
+  return { width, height, panelHeight: height, border: 0, radius: 0, paths, panels, drawings: [...drawings],
+    photoDerived: true, adaptive: true, thickness };
 }
 
 function adaptiveSign(state, lettering) {
@@ -554,7 +598,8 @@ export function svgBody(sign, outline = false) {
 export function svgFile(sign, outline = false) {
   const dims = `${sign.width} ${sign.height}`;
   const title = sign.adaptive ? 'Photo-derived guide sign' : sign.photoDerived ? 'Alberta IF-6 freeway diagrammatic sign' : 'Alberta IA-101 advance junction sign';
-  return `<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" width="${sign.width}mm" height="${sign.height}mm" viewBox="0 0 ${dims}"><title>${title}</title>${svgBody(sign, outline)}</svg>\n`;
+  const sources = sign.drawings?.length ? `<desc>Alberta Traffic Sign Catalogue drawings ${sign.drawings.join(', ')}</desc>` : '';
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" width="${sign.width}mm" height="${sign.height}mm" viewBox="0 0 ${dims}"><title>${title}</title>${sources}${svgBody(sign, outline)}</svg>\n`;
 }
 
 function flatten(path) {
@@ -600,6 +645,7 @@ function contains(ring, [x, y]) {
 
 export function objFiles(sign, basename) {
   const obj = [`# Alberta ${sign.adaptive ? 'photo-derived' : sign.photoDerived ? 'IF-6' : 'IA-101'} sign. Units: metres. X right, Y up, Z front.`, `mtllib ${basename}.mtl`];
+  if (sign.drawings?.length) obj.push(`# Alberta Traffic Sign Catalogue drawings ${sign.drawings.join(', ')}`);
   let nextIndex = 1;
   function vertices(points, z) {
     const offset = nextIndex;
@@ -633,8 +679,8 @@ export function objFiles(sign, basename) {
     });
   }
   obj.push('o Panel_Backing', `usemtl ${materials.aluminum.name}`);
-  for (const [x, y, width, height, radius = sign.panelRadius || 0] of sign.panels) {
-    const [panel] = flatten(roundedRectangle(x, y, width, height, radius));
+  for (const [x, y, width, height, radius = sign.panelRadius || 0, outline] of sign.panels) {
+    const [panel] = flatten(outline || roundedRectangle(x, y, width, height, radius));
     const front = vertices(panel, 0);
     const back = vertices(panel, -sign.thickness);
     obj.push('f ' + panel.map((_, i) => back + i).join(' '));

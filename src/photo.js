@@ -1,4 +1,4 @@
-import { arrowDirections, arrowVertices } from './sign.js';
+import { arrowDirections, arrowVertices, routeAssemblyDimensions } from './sign.js';
 import workerUrl from 'tesseract.js/dist/worker.min.js?url';
 import coreUrl from 'tesseract.js-core/tesseract-core-lstm.wasm.js?url';
 
@@ -58,17 +58,27 @@ export function findPanel(image) {
   const context = surface.getContext('2d', { willReadFrequently: true });
   context.drawImage(image, 0, 0, w, h);
   const pixels = context.getImageData(0, 0, w, h).data;
+  const panels = panelCandidates(pixels, w, h, green);
+  const { assembly, stacked } = clusterCandidate(panels, w, h, pixels);
+  const candidates = stacked ? [stacked.frame, stacked.lower, ...panels.slice(0, 5)]
+    : [...(assembly ? [assembly] : []), ...panels.slice(0, 5)];
+  return candidates.length ? { automatic: true, corners: candidates[0], candidates, assembly: Boolean(assembly), stacked }
+    : { automatic: false, corners: [[.08, .2], [.92, .2], [.92, .8], [.08, .8]], candidates: [] };
+}
+
+function panelCandidates(pixels, w, h, ink, minimumFill = .57) {
   const mask = new Uint8Array(w * h);
   for (let i = 0; i < mask.length; i++) {
-    mask[i] = Number(green(pixels[i * 4], pixels[i * 4 + 1], pixels[i * 4 + 2]));
+    mask[i] = Number(ink(pixels[i * 4], pixels[i * 4 + 1], pixels[i * 4 + 2], i % w / w, Math.floor(i / w) / h));
   }
+  const remaining = mask.slice();
   const components = [];
   const queue = new Int32Array(mask.length);
   for (let i = 0; i < mask.length; i++) {
-    if (!mask[i]) continue;
+    if (!remaining[i]) continue;
     let end = 1;
     queue[0] = i;
-    mask[i] = 0;
+    remaining[i] = 0;
     const edges = [];
     for (let k = 0; k < end; k++) {
       const index = queue[k];
@@ -77,28 +87,23 @@ export function findPanel(image) {
       let neighbours = 0;
       for (const adjacent of [x ? index - 1 : -1, x < w - 1 ? index + 1 : -1,
         y ? index - w : -1, y < h - 1 ? index + w : -1]) {
-        if (adjacent < 0 || pixels[adjacent * 4 + 3] === 0) continue;
-        if (green(pixels[adjacent * 4], pixels[adjacent * 4 + 1], pixels[adjacent * 4 + 2])) neighbours++;
-        if (mask[adjacent]) {
+        if (adjacent < 0 || !mask[adjacent]) continue;
+        neighbours++;
+        if (remaining[adjacent]) {
           queue[end++] = adjacent;
-          mask[adjacent] = 0;
+          remaining[adjacent] = 0;
         }
       }
       if (neighbours < 4) edges.push([x, y]);
     }
     if (end >= Math.max(120, w * h * 0.002)) components.push({ area: end, boundary: edges });
   }
-  const fallback = { automatic: false, corners: [[0.08, 0.2], [0.92, 0.2], [0.92, 0.8], [0.08, 0.8]] };
-  const candidates = components.sort((a, b) => b.area - a.area).slice(0, 12)
-    .map(({ area, boundary }) => panelCandidate(area, boundary, w, h)).filter(Boolean).slice(0, 5);
-  const assembly = clusterCandidate(candidates, w / h);
-  if (assembly) candidates.unshift(assembly);
-  return candidates.length ? { automatic: true, corners: candidates[0], candidates, assembly: Boolean(assembly) }
-    : { ...fallback, candidates: [] };
+  return components.sort((a, b) => b.area - a.area).slice(0, 12)
+    .map(({ area, boundary }) => panelCandidate(area, boundary, w, h, minimumFill)).filter(Boolean);
 }
 
-function clusterCandidate(candidates, aspect) {
-  const stacks = candidates.map((corners) => {
+function clusterCandidate(candidates, w, h, pixels) {
+  const plaques = candidates.map((corners) => {
     const top = (corners[0][1] + corners[1][1]) / 2;
     const bottom = (corners[2][1] + corners[3][1]) / 2;
     const center = corners.reduce((sum, [x]) => sum + x / 4, 0);
@@ -108,28 +113,79 @@ function clusterCandidate(candidates, aspect) {
   const overlaps = (a, b) => Math.abs(a.center - b.center) < a.width * .22
     && Math.abs(a.width - b.width) < a.width * .24
     && Math.abs(a.bottom - b.top) < (b.bottom - b.top) * .23;
-  for (const upper of stacks) {
-    const middle = stacks.find((item) => item.top > upper.top && overlaps(upper, item));
+  const stacks = [];
+  for (const upper of plaques) {
+    const middle = plaques.find((item) => item.top > upper.top && overlaps(upper, item));
     if (!middle) continue;
-    const lower = stacks.find((item) => item.top > middle.top && overlaps(middle, item));
+    const lower = plaques.find((item) => item.top > middle.top && overlaps(middle, item));
     if (!lower) continue;
-    const [, topRight] = upper.corners;
-    const [, , bottomRight, bottomLeft] = lower.corners;
-    const [topLeft] = upper.corners;
     if (upper.bottom - upper.top < (middle.bottom - middle.top) * 1.38) continue;
+    stacks.push([upper, middle, lower]);
+  }
+  let assembly;
+  const extendTop = (top, bottom, amount) => top.map((v, i) => v + (v - bottom[i]) * amount);
+  for (const [first, middle, last] of stacks) {
+    const [topLeft, topRight] = first.corners;
+    const [, , bottomRight, bottomLeft] = last.corners;
     const extend = (left, right) => left.map((value, i) => 2 * value - right[i]);
     const farTop = extend(topLeft, topRight);
     const farBottom = extend(bottomLeft, bottomRight);
-    const upperEdge = (top, bottom) => top.map((v, i) => v + (v - bottom[i]) * .13);
-    const result = [upperEdge(farTop, farBottom), upperEdge(topRight, bottomRight), bottomRight, farBottom];
-    const [width, height] = widthHeight(result.map(([x,y]) => [x * aspect,y]));
-    if (width / height >= .58 && width / height <= .92
-      && result.every(([x,y]) => x >= 0 && x <= 1 && y >= 0 && y <= 1)) return result;
+    const result = [extendTop(farTop, farBottom, .13), extendTop(topRight, bottomRight, .13), bottomRight, farBottom];
+    const [width, height] = widthHeight(result.map(([x, y]) => [x * w, y * h]));
+    if (!assembly && width / height >= .58 && width / height <= .92
+      && result.every(([x, y]) => x >= 0 && x <= 1 && y >= 0 && y <= 1)) assembly = result;
+
+    const leftStack = stacks.find((stack) => [first, middle, last].every((right, i) => {
+      const left = stack[i];
+      const gap = right.corners[0][0] - left.corners[1][0];
+      return left.center < right.center && Math.abs(gap) < right.width * .24
+        && Math.abs(right.corners[0][1] - left.corners[1][1]) < (right.bottom - right.top) * .23;
+    }));
+    if (!leftStack) continue;
+    const lowLeft = leftStack[2].corners[3];
+    const lower = [extendTop(leftStack[0].corners[0], lowLeft, .11), extendTop(topRight, bottomRight, .11), bottomRight, lowLeft];
+    const seam = (leftStack[0].corners[1][0] + topLeft[0]) / 2;
+    const header = findUpperMarker(pixels, w, h, lower, seam);
+    if (header) {
+      const all = [...lower, ...header];
+      const minX = Math.max(0, Math.min(...all.map(([x]) => x)) - .007);
+      const maxX = Math.min(1, Math.max(...all.map(([x]) => x)) + .007);
+      const minY = Math.max(0, Math.min(...all.map(([, y]) => y)) - .007);
+      const maxY = Math.min(1, Math.max(...all.map(([, y]) => y)) + .007);
+      const frame = [[minX, minY], [maxX, minY], [maxX, maxY], [minX, maxY]];
+      return { assembly: frame, stacked: { frame, lower, header } };
+    }
   }
-  return null;
+  return { assembly };
 }
 
-function panelCandidate(area, boundary, w, h) {
+function findUpperMarker(pixels, w, h, lower, seam) {
+  const [[x0, y0], [x1, y1]] = lower;
+  const [width, height] = widthHeight(lower);
+  const roof = (x) => y0 + (x - x0) * (y1 - y0) / (x1 - x0);
+  const ink = (r, g, b, x, y) => Math.abs(x - seam) < width * .44 && y < roof(x) + height * .05
+    && y > roof(x) - height * .85 && Math.min(r, g, b) > 160 && Math.max(r, g, b) - Math.min(r, g, b) < 38;
+  const marker = panelCandidates(pixels, w, h, ink, .40).find((candidate) => {
+    const [span, rise] = widthHeight(candidate);
+    const [x, y] = candidate[2].map((value, i) => (value + candidate[3][i]) / 2);
+    return span > width * .27 && span < width * .62 && rise > height * .33
+      && Math.abs(x - seam) < width * .18 && Math.abs(y - roof(x)) < height * .12;
+  });
+  if (!marker) return null;
+  // The arrow outline can disconnect a corner of the white plaque from its outer contour.
+  // Both ends of its bottom edge should sit near the top edge of the lower marker pair.
+  const [right, left] = marker.slice(2).map(([x, y]) => y - roof(x));
+  if (Math.abs(right - left) > height * .035) {
+    const clipped = right < left ? 2 : 3;
+    const anchor = clipped === 2 ? left : right;
+    const [x, y] = marker[clipped];
+    const corrected = roof(x) + anchor;
+    if (anchor < height * .07 && corrected > y && corrected <= 1) marker[clipped] = [x, corrected];
+  }
+  return marker;
+}
+
+function panelCandidate(area, boundary, w, h, minimumFill) {
   const hull = hullOf(boundary);
   if (hull.length < 4) return null;
   const quad = hull.slice();
@@ -145,7 +201,7 @@ function panelCandidate(area, boundary, w, h) {
   const start = quad.reduce((min, p, index) => p[0] / w + p[1] / h < quad[min][0] / w + quad[min][1] / h ? index : min, 0);
   const ordered = [...quad.slice(start), ...quad.slice(0, start)];
   const [width, height] = widthHeight(ordered);
-  if (width < 25 || height < 17 || area / (width * height) < 0.57) return null;
+  if (width < 25 || height < 17 || area / (width * height) < minimumFill) return null;
   const lines = ordered.map((point, index) => {
     const next = ordered[(index + 1) % 4];
     const dx = next[0] - point[0], dy = next[1] - point[1], length = Math.hypot(dx, dy);
@@ -400,7 +456,15 @@ const layout = {
 
 export async function analyzePhoto(image, corners, selection, progress) {
   progress('Correcting perspective…');
-  const fittedCorners = refineSelection(image, corners);
+  const stacked = selection === 'auto' || selection === 'assembly' ? findPanel(image).stacked : null;
+  const inFrame = (point) => corners.every((start, i) => cross(start, corners[(i + 1) % corners.length], point) >= 0);
+  const containsPanel = (quad) => {
+    const center = [0, 1].map((axis) => quad.reduce((sum, point) => sum + point[axis] / 4, 0));
+    return quad.every((point) => inFrame(point.map((value, i) => center[i] + (value - center[i]) * .75)));
+  };
+  const lower = stacked && containsPanel(stacked.lower) ? stacked.lower : null;
+  const header = lower && containsPanel(stacked.header) ? rectify(image, stacked.header).output : null;
+  const fittedCorners = lower || refineSelection(image, corners);
   const rectified = rectify(image, fittedCorners);
   const { output, aspect } = rectified;
   const { createWorker, OEM, PSM } = await import('tesseract.js');
@@ -493,9 +557,12 @@ export async function analyzePhoto(image, corners, selection, progress) {
     let template = selection;
     if (selection === 'auto' || selection === 'adaptive' || selection === 'assembly') {
       const assembly = selection === 'adaptive' ? null : await routeAssembly(output, aspect, read, PSM);
-      if (selection === 'assembly' && !assembly) throw new Error('Align the four corners around both columns, including the arrow plaques.');
-      if (assembly) return { template: 'adaptive', values: { ...assembly, legend: [], arrows: [], shields: [] },
-        confidences: {}, aspect, rectified: output.toDataURL('image/jpeg', .9) };
+      if (selection === 'assembly' && !assembly) throw new Error('Frame both marker stacks, including the arrow tabs.');
+      if (assembly) {
+        const upper = header ? await readUpperMarker(header, read, PSM) : null;
+        return { template: 'adaptive', values: { ...assembly, ...(upper ? { upper } : {}), legend: [], arrows: [], shields: [] },
+          confidences: {}, aspect, rectified: (upper ? joinRectifiedAssembly(header, output) : output).toDataURL('image/jpeg', .9) };
+      }
       const outline = inspectPanel(output);
       const inset = [.033, .055, .967, .945];
       const probe = await read(output, inset, outline.background === 'white' ? 'dark' : 'probe', PSM.SPARSE_TEXT, true);
@@ -561,6 +628,35 @@ export async function analyzePhoto(image, corners, selection, progress) {
   }
 }
 
+async function readUpperMarker(source, read, psm) {
+  const number = await read(source, [.16, .31, .83, .65], 'number', psm.SINGLE_WORD);
+  const route = number.text.replace(/\D/g, '');
+  const { arrows } = positionedSymbols(trimCanvas(source, [.11, .68, .89, .96]), 'white', [], .62);
+  return { route: route.length <= 3 ? route : '', arrow: arrows.sort((a, b) => b.score - a.score)[0]?.direction || 'none' };
+}
+
+function trimCanvas(source, [left, top, right, bottom]) {
+  const x = Math.round(source.width * left), y = Math.round(source.height * top);
+  const w = Math.round(source.width * (right - left)), h = Math.round(source.height * (bottom - top));
+  const output = canvas(w, h);
+  output.getContext('2d').drawImage(source, x, y, w, h, 0, 0, w, h);
+  return output;
+}
+
+function joinRectifiedAssembly(upper, lower) {
+  const width = lower.width;
+  const nominal = routeAssemblyDimensions(true);
+  const lowerHeight = Math.round(routeAssemblyDimensions(false).height / nominal.width * width);
+  const upperHeight = Math.round(nominal.height / nominal.width * width) - lowerHeight;
+  const preview = canvas(width, lowerHeight + upperHeight);
+  const context = preview.getContext('2d');
+  context.fillStyle = '#e9eee8';
+  context.fillRect(0, 0, preview.width, preview.height);
+  context.drawImage(upper, width / 4, 0, width / 2, upperHeight);
+  context.drawImage(lower, 0, upperHeight, width, lowerHeight);
+  return preview;
+}
+
 async function routeAssembly(source, aspect, read, psm) {
   if (aspect < .58 || aspect > .92) return null;
   const { width, height } = source;
@@ -585,11 +681,7 @@ async function routeAssembly(source, aspect, read, psm) {
       matchDirection((await readDirection([left + .04, .55, right - .04, .72])).text);
     if (!direction) return null;
 
-    const x = Math.round(width * (left + .012)), y = Math.round(height * .752);
-    const w = Math.round(width * (right - left - .024)), h = Math.round(height * .232);
-    const arrowCrop = canvas(w, h);
-    const arrowContext = arrowCrop.getContext('2d');
-    arrowContext.drawImage(source, x, y, w, h, 0, 0, w, h);
+    const arrowCrop = trimCanvas(source, [left + .012, .752, right - .012, .984]);
     const { arrows } = positionedSymbols(arrowCrop, greenPanel ? 'green' : 'white', [], .58);
     const arrow = arrows.sort((a, b) => b.width * b.height - a.width * a.height)[0]?.direction || 'none';
     const range = greenPanel ? [left + .19, .18, right - .16, .34] : [left + .10, .21, right - .095, .425];

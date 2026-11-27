@@ -222,6 +222,10 @@ dialog::backdrop { background: #14291e70; }
 .dialog-option small { font-size: 10px; margin-top: 3px; color: var(--muted); }
 .dialog-option > span { width: 34px; height: 34px; display: grid; place-items: center; border-radius: 6px; background: #eaf1e8; color: #3d694d; }
 .dialog-option > svg { color: #527660; }
+.catalogue-links { list-style: none; padding: 3px 10px; margin: 8px 0; }
+.catalogue-links a { display: flex; align-items: center; gap: 7px; padding: 6px 0; font-size: 12px; font-weight: 650; }
+.catalogue-links a:hover { text-decoration: underline; }
+.catalogue-links a span { width: 22px; color: var(--green); font: 500 11px var(--mono); }
 #toast { position: fixed; bottom: 18px; right: 18px; max-width: calc(100vw - 36px); background: #284d38; color: #fff; box-shadow: 0 5px 14px #172c2350; font-size: 12px; font-weight: 750; border-radius: 8px; padding: 10px 14px; opacity: 0; pointer-events: none; transition: opacity .18s; z-index: 8; }
 #toast.visible { opacity: 1; }
 

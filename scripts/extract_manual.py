@@ -98,27 +98,9 @@ def main():
                     for color, i in zip(colors, indices)],
         }
 
-    assemblies = {}
-    for name, drawings, indices, frame in [
-        ("trans1", shield, [*range(92, 119)], 105),
-        ("trans16", shield, [*range(122, 149)], 134),
-        ("oval", regional_markers, [63, 64, 65, 66], 61),
-        ("shield", shield, [154, 155, 156, 157], 153),
-    ]:
-        rect = drawings[frame]["rect"]
-        art = []
-        for index in indices:
-            drawing = drawings[index]
-            color = "white" if drawing["fill"] == (1, 1, 1) else "black" if drawing["fill"] == (0, 0, 0) else "green"
-            path = extract(drawing, rect.tl, 1 / rect.height)
-            art.append([color, [[op, *(round(n * rect.height / rect.width, 4) if i % 2 == 0 else n
-                                         for i, n in enumerate(points))] for op, *points in path]])
-        assemblies[name] = art
-
     output = Path(__file__).resolve().parents[1] / "src" / "manual.json"
     output.write_text(json.dumps({"dest": dest, "small": small, "routes": routes,
-                                  "deerfoot": deerfoot_paths, "markers": markers,
-                                  "assemblies": assemblies},
+                                  "deerfoot": deerfoot_paths, "markers": markers},
                                  separators=(",", ":")) + "\n")
 
 

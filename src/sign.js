@@ -25,6 +25,10 @@ export const templates = {
     standard: { height: 1219, rows: [508, 965] },
     compact: { height: 914, rows: [381, 736] },
   },
+  distance: {
+    code: 'IA-4', title: 'Destination distance', description: 'One to three destinations with distances',
+    defaults: { distanceRows: 3, places: ['Holden', 'Viking', 'Wainwright'], distances: ['14', '47', '122'] },
+  },
   diagram: {
     code: 'IF-6', title: 'Freeway diagrammatic', description: 'Split arrow + overhead exit tab',
     defaults: { destination: 'Deerfoot Trail', secondary: 'Bow Bottom Trail', tertiary: 'Anderson Road',
@@ -104,8 +108,9 @@ export async function loadFont() {
 }
 
 export function defaultsFor(template) {
+  const defaults = templates[template]?.defaults;
   return { template, size: 'standard', marker: 'auto', thickness: 3, panelWidth: '', panelHeight: '',
-    ...templates[template]?.defaults };
+    ...(template === 'distance' ? { ...defaults, places: [...defaults.places], distances: [...defaults.distances] } : defaults) };
 }
 
 function transform(commands, scale = 1, tx = 0, ty = 0) {
@@ -493,9 +498,78 @@ function adaptiveSign(state, lettering) {
 
 export function makeSign(state) {
   const lettering = new Set();
-  const sign = state.template === 'adaptive' ? adaptiveSign(state, lettering)
-    : state.template === 'diagram' ? diagramSign(state, lettering) : catalogueSign(state, lettering);
+  const draw = { adaptive: adaptiveSign, diagram: diagramSign, distance: distanceSign, source: sourceDrawing };
+  const sign = (draw[state.template] || catalogueSign)(state, lettering);
   return { ...sign, lettering };
+}
+
+function distanceSign(state, lettering) {
+  const count = Number(state.distanceRows);
+  const compact = state.size === 'compact';
+  const [height, first] = (compact ? [[610,406], [914,381], [1219,355]]
+    : [[914,584], [1219,483], [1829,533]])[count - 1];
+  const [cap, unitCap, rowSpacing, border, radius, margin, gap, unitGap, unitWidth] = compact
+    ? [203,152,355,25,102,203,305,152,301]
+    : [254,203,508,32,127,254,381,203,401];
+  const rows = Array.from({ length: count }, (_, i) => {
+    const baseline = first + rowSpacing * i;
+    return {
+      destination: textPath(lettering, state.places[i], cap, baseline, .18, 'distanceDest'),
+      number: textPath(lettering, state.distances[i], cap, baseline, .1, 'small'),
+      unit: textPath(lettering, state.distances[i] ? 'km' : '', unitCap, baseline, .1, 'small'),
+    };
+  });
+  const span = (paths) => { const [left, right] = bounds(paths); return right - left; };
+  const nameWidth = Math.max(...rows.map(({ destination }) => span(destination)));
+  const numberWidth = Math.max(...rows.map(({ number }) => span(number)));
+  const minimum = Math.ceil(margin * 2 + nameWidth + gap + numberWidth + unitGap + unitWidth);
+  const width = Math.max(minimum, Number(state.panelWidth) || 0);
+  const paths = [
+    { material: 'green', path: roundedRectangle(0, 0, width, height, 0), depth: 0 },
+    { material: 'white', path: [...roundedRectangle(0, 0, width, height, radius),
+      ...roundedRectangle(border, border, width - border * 2, height - border * 2, radius - border)] },
+  ];
+  const add = (letters, x, right = false) => {
+    const edge = bounds(letters)[Number(right)];
+    paths.push(...letters.map((path) => ({ material: 'white', path: transform(path, 1, x - edge) })));
+  };
+  for (const { destination, number, unit } of rows) {
+    add(destination, margin);
+    add(number, width - margin - unitWidth - unitGap, true);
+    add(unit, width - margin, true);
+  }
+  return { width, height, panelHeight: height, border, radius, paths, panels: [[0, 0, width, height]],
+    drawings: [`IA-4(${'ABC'[count - 1]})`], title: 'Alberta IA-4 Destination Distance Sign',
+    widened: Number(state.panelWidth) > 0 && Number(state.panelWidth) < width,
+    thickness: Math.max(.1, Number(state.thickness) || 3) };
+}
+
+function sourceDrawing(state, lettering) {
+  const { artwork, entry, variant } = state;
+  const { width, height, outline, routeField } = artwork;
+  const palette = { ...materials };
+  const paths = [];
+  const add = (hex, path, fillRule) => {
+    const material = `Catalogue_${hex.slice(1).toUpperCase()}`;
+    palette[material] = { name: material, hex };
+    paths.push({ material, path, fillRule });
+  };
+  lettering.add('drawing');
+  const replaceNumber = routeField && state.route !== routeField.default;
+  const layers = replaceNumber ? artwork.paths.slice(0, -routeField.lastLayers) : artwork.paths;
+  layers.forEach(([hex, path, fillRule]) => add(hex, path, fillRule));
+  if (replaceNumber) {
+    const letters = center(textPath(lettering, state.route, routeField.cap, 0, .1, 'routes'));
+    const [left, right] = bounds(letters);
+    const scale = Math.min(1, routeField.width / (right - left || 1));
+    for (const path of letters) add('#000000', transform(path, scale, width / 2, routeField.baseline));
+  }
+  return {
+    width, height, panelHeight: height, border: 0, radius: 0, paths, materials: palette,
+    panels: outline ? [[0, 0, width, height, 0, outline]] : [],
+    drawings: [variant.label], title: `${entry.id} ${entry.title}`, source: true,
+    thickness: Math.max(.1, Number(state.thickness) || 3),
+  };
 }
 
 function catalogueSign(state, lettering) {
@@ -589,15 +663,18 @@ function pathData(path) {
 }
 
 export function svgBody(sign, outline = false) {
-  return sign.paths.map(({ material, path }) => {
-    const paint = outline ? 'fill="none" stroke="#1d3027" stroke-width="4"' : `fill="${materials[material].hex}"`;
-    return `<path d="${pathData(path)}" ${paint} fill-rule="evenodd"/>`;
+  const palette = sign.materials || materials;
+  return sign.paths.map(({ material, path, fillRule = 'evenodd' }) => {
+    const stroke = sign.source ? Math.min(4, Math.min(sign.width, sign.height) * .006) : 4;
+    const paint = outline ? `fill="none" stroke="#1d3027" stroke-width="${stroke}"` : `fill="${palette[material].hex}"`;
+    return `<path d="${pathData(path)}" ${paint} fill-rule="${fillRule}"/>`;
   }).join('');
 }
 
 export function svgFile(sign, outline = false) {
   const dims = `${sign.width} ${sign.height}`;
-  const title = sign.adaptive ? 'Photo-derived guide sign' : sign.photoDerived ? 'Alberta IF-6 freeway diagrammatic sign' : 'Alberta IA-101 advance junction sign';
+  const title = sign.title?.replace(/[<>&]/g, (char) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' })[char])
+    || (sign.adaptive ? 'Photo-derived guide sign' : sign.photoDerived ? 'Alberta IF-6 freeway diagrammatic sign' : 'Alberta IA-101 advance junction sign');
   const sources = sign.drawings?.length ? `<desc>Alberta Traffic Sign Catalogue drawings ${sign.drawings.join(', ')}</desc>` : '';
   return `<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" width="${sign.width}mm" height="${sign.height}mm" viewBox="0 0 ${dims}"><title>${title}</title>${sources}${svgBody(sign, outline)}</svg>\n`;
 }
@@ -643,8 +720,27 @@ function contains(ring, [x, y]) {
   return inside;
 }
 
+function clipToArtwork(points, width, height) {
+  for (const [axis, edge, sign] of [[0, 0, 1], [0, width, -1], [1, 0, 1], [1, height, -1]]) {
+    const result = [];
+    for (let i = 0; i < points.length; i++) {
+      const current = points[i], previous = points[(i + points.length - 1) % points.length];
+      const inside = (current[axis] - edge) * sign >= 0;
+      const wasInside = (previous[axis] - edge) * sign >= 0;
+      if (inside !== wasInside) {
+        const fraction = (edge - previous[axis]) / (current[axis] - previous[axis]);
+        result.push(current.map((value, j) => j === axis ? edge : previous[j] + fraction * (value - previous[j])));
+      }
+      if (inside) result.push(current);
+    }
+    points = result;
+  }
+  return points;
+}
+
 export function objFiles(sign, basename) {
-  const obj = [`# Alberta ${sign.adaptive ? 'photo-derived' : sign.photoDerived ? 'IF-6' : 'IA-101'} sign. Units: metres. X right, Y up, Z front.`, `mtllib ${basename}.mtl`];
+  const palette = sign.materials || materials;
+  const obj = [`# ${sign.title || (sign.adaptive ? 'Alberta photo-derived guide sign' : sign.photoDerived ? 'Alberta IF-6 sign' : 'Alberta IA-101 sign')}. Units: metres. X right, Y up, Z front.`, `mtllib ${basename}.mtl`];
   if (sign.drawings?.length) obj.push(`# Alberta Traffic Sign Catalogue drawings ${sign.drawings.join(', ')}`);
   let nextIndex = 1;
   function vertices(points, z) {
@@ -655,12 +751,24 @@ export function objFiles(sign, basename) {
     }
     return offset;
   }
-  function surface(path, z) {
+  function surface(path, z, fillRule) {
     const rings = flatten(path);
-    const depth = rings.map((points, index) => rings.filter((other, j) => j !== index && contains(other, points[0])).length);
+    const winding = rings.map((ring) => Math.sign(ring.reduce((area, [x, y], i) => {
+      const [nextX, nextY] = ring[(i + 1) % ring.length];
+      return area + x * nextY - y * nextX;
+    }, 0)));
+    const ancestry = rings.map((points, index) => rings.flatMap((other, j) =>
+      j !== index && contains(other, points[0]) ? [j] : []));
+    const change = ancestry.map((parents, i) => {
+      if (fillRule !== 'nonzero') return parents.length % 2 ? 'hole' : 'fill';
+      const outside = parents.reduce((sum, j) => sum + winding[j], 0);
+      const inside = outside + winding[i];
+      return !outside && inside ? 'fill' : outside && !inside ? 'hole' : 'same';
+    });
     rings.forEach((ring, index) => {
-      if (depth[index] % 2) return;
-      const holes = rings.filter((other, j) => depth[j] === depth[index] + 1 && contains(ring, other[0]));
+      if (change[index] !== 'fill') return;
+      const holes = rings.filter((_, j) => change[j] === 'hole' && ancestry[j].includes(index)
+        && !ancestry[j].some((parent) => change[parent] === 'fill' && ancestry[parent].includes(index)));
       const holeOffsets = [];
       const points = [...ring];
       for (const hole of holes) {
@@ -668,13 +776,23 @@ export function objFiles(sign, basename) {
         points.push(...hole);
       }
       const faces = earcut(points.flat(), holeOffsets);
-      const offset = vertices(points, z);
+      const outOfBounds = ([x, y]) => x < -.001 || y < -.001 || x > sign.width + .001 || y > sign.height + .001;
+      const clipped = sign.source && points.some(outOfBounds);
+      const offset = clipped ? 0 : vertices(points, z);
       for (let i = 0; i < faces.length; i += 3) {
         const a = faces[i], b = faces[i + 1], c = faces[i + 2];
         const [ax, ay] = points[a], [bx, by] = points[b], [cx, cy] = points[c];
         const positive = (bx - ax) * (cy - ay) < (by - ay) * (cx - ax);
         const order = positive ? [a, b, c] : [a, c, b];
-        obj.push(`f ${order.map((index) => index + offset).join(' ')}`);
+        if (!clipped) {
+          obj.push(`f ${order.map((index) => index + offset).join(' ')}`);
+        } else {
+          const triangle = clipToArtwork(order.map((index) => points[index]), sign.width, sign.height);
+          if (triangle.length >= 3) {
+            const first = vertices(triangle, z);
+            for (let j = 1; j + 1 < triangle.length; j++) obj.push(`f ${first} ${first + j} ${first + j + 1}`);
+          }
+        }
       }
     });
   }
@@ -689,14 +807,14 @@ export function objFiles(sign, basename) {
       obj.push(`f ${front + i} ${front + j} ${back + j} ${back + i}`);
     }
   }
-  sign.paths.forEach(({ material, path, depth }, index) => {
-    obj.push(`g ${material}_${index}`, `usemtl ${materials[material].name}`);
+  sign.paths.forEach(({ material, path, depth, fillRule }, index) => {
+    obj.push(`g ${material}_${index}`, `usemtl ${palette[material].name}`);
     // Separate the design layers by fractions of a millimetre to prevent z-fighting.
-    const z = depth ?? 0.02 + index * 0.002;
-    surface(path, z);
+    const z = depth ?? (sign.source ? 0.02 + index / Math.max(sign.paths.length, 1) * .12 : 0.02 + index * 0.002);
+    surface(path, z, fillRule);
   });
 
-  const mtl = Object.values(materials).map(({ name, hex }) => {
+  const mtl = Object.values(palette).map(({ name, hex }) => {
     const rgb = hex.slice(1).match(/../g).map((c) => (parseInt(c, 16) / 255).toFixed(6));
     return `newmtl ${name}\nKa 0.12 0.12 0.12\nKd ${rgb.join(' ')}\nKs 0.06 0.06 0.06\nNs 16\nd 1\nillum 2`;
   }).join('\n\n');

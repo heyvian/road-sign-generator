@@ -76,15 +76,18 @@ function templateList() {
     <div class="template-list">
       ${Object.entries(templates).map(([key, template]) => `<button class="template-card ${state().template === key ? 'selected' : ''}" data-template="${key}" aria-pressed="${state().template === key}">
         <span class="template-thumb">${thumbnail(key)}</span>
-        <span class="template-text"><span class="code">${key === 'diagram' ? 'IF-6 · PHOTO STUDY' : 'IA-101 / ' + template.code}</span><strong>${template.title}</strong></span>
+        <span class="template-text"><span class="code">${key === 'diagram' ? 'IF-6 · PHOTO STUDY' : key === 'distance' ? 'IA-4' : 'IA-101 / ' + template.code}</span><strong>${template.title}</strong></span>
         ${state().template === key ? `<span class="template-check">${icon('check', 12)}</span>` : ''}
       </button>`).join('')}
     </div>
+    <div class="browse-template"><button class="plain-button full" data-action="catalogue">${icon('book',15)} Browse all signs</button></div>
+    ${state().template === 'source' ? `<p class="selected-drawing"><span>${escape(state().entry.id)}</span>${escape(state().entry.title)}</p>` : ''}
   </section>`;
 }
 
 function photoPanel() {
-  const types = options([['auto', 'Auto-detect layout'], ['adaptive', 'Follow photo layout'], ['assembly', 'Route-marker assembly'], ...Object.entries(templates).map(([key,t]) => [key, (key === 'diagram' ? 'IF-6' : 'IA-101 ' + t.code) + ' · ' + t.title])], photo.type);
+  const templatesWithOCR = Object.entries(templates).filter(([key]) => key !== 'distance');
+  const types = options([['auto', 'Auto-detect layout'], ['adaptive', 'Follow photo layout'], ['assembly', 'Route-marker assembly'], ...templatesWithOCR.map(([key,t]) => [key, (key === 'diagram' ? 'IF-6' : 'IA-101 ' + t.code) + ' · ' + t.title])], photo.type);
   return `<section class="sidebar panel photo-panel" aria-labelledby="photo-title">
     <div class="panel-heading"><div class="heading-icon">${icon('camera', 17)}</div><div><h2 id="photo-title">Source photo</h2><p>Upload a guide sign image</p></div></div>
     <div class="photo-side">
@@ -116,7 +119,7 @@ function textField(label, name, props = '') {
 }
 
 function selectField(label, name, items) {
-  return `<label class="field">${label}<span class="select"><select data-field="${name}">${options(items, state()[name] ?? '')}</select>${icon('chevron', 14)}</span></label>`;
+  return `<label class="field">${label}<span class="select"><select data-field="${name}" aria-label="${escape(label)}">${options(items, state()[name] ?? '')}</select>${icon('chevron', 14)}</span></label>`;
 }
 
 function numberField(label, name, placeholder, min, max, step = 1) {
@@ -187,7 +190,7 @@ function configPanel() {
     <div class="panel-heading settings-heading"><div class="heading-icon">${icon('layers', 17)}</div><h2 id="settings-title">Sign settings</h2>${hasSign() ? `<button class="icon-button reset-button" data-action="reset" title="Reset sign settings" aria-label="Reset sign settings">${icon('reset', 17)}</button>` : ''}</div>
     ${hasSign() ? `<div class="settings-content">
       <div class="section-label">Panel</div>
-      ${key === 'adaptive' ? adaptiveSettings() : `${diagram ? `<div class="field-row">${numberField('Panel width', 'panelWidth', 'Auto', 1000, 18000)}${numberField('Panel height', 'panelHeight', '2000', 400, 5000)}</div>`
+      ${key === 'source' ? productionSettings() : key === 'distance' ? distanceSettings() : key === 'adaptive' ? adaptiveSettings() : `${diagram ? `<div class="field-row">${numberField('Panel width', 'panelWidth', 'Auto', 1000, 18000)}${numberField('Panel height', 'panelHeight', '2000', 400, 5000)}</div>`
         : `${selectField('Roadway size', 'size', [['standard', 'Divided highway / interchange'], ['compact', 'All other roadways']])}${numberField('Panel width', 'panelWidth', 'Auto', 300, 18000)}`}
       <div class="settings-divider"></div>
       <div class="section-label">Sign legend</div>
@@ -209,7 +212,7 @@ function configPanel() {
         ['straight', 'Straight'],
         ['none', 'None'],
       ])}` : ''}`}
-      <details class="advanced"><summary>3D panel thickness ${icon('chevron',14)}</summary>${numberField('Backing depth', 'thickness', '3', 0.1, 150, 0.1)}</details>
+      ${key !== 'source' || state().artwork.outline ? `<details class="advanced"><summary>3D panel thickness ${icon('chevron',14)}</summary>${numberField('Backing depth', 'thickness', '3', 0.1, 150, 0.1)}</details>` : ''}
     </div>` : '<p class="settings-empty">Analyze a photo or load the example to edit the sign.</p>'}
     <div class="settings-footer">
       <button type="button" class="plain-button full lettering-button" data-action="lettering">${icon('type',16)} Sign lettering ${icon('right',14)}</button>
@@ -217,6 +220,31 @@ function configPanel() {
       ${hasSign() ? `<button class="primary full" data-action="exports">${icon('download',17)} Export sign ${icon('chevron',14)}</button>` : ''}
     </div>
   </aside>`;
+}
+
+function productionSettings() {
+  const { artwork, entry, variant } = state();
+  return `<p class="production-title"><strong>${escape(entry.title)}</strong><span>${escape(entry.id)} · ${format(artwork.width)} × ${format(artwork.height)} mm</span></p>
+    <label class="field">Drawing variant<span class="select"><select id="source-variant" aria-label="Drawing variant">
+      ${options(entry.variants.map((item) => [item.key, item.label]), variant.key)}
+    </select>${icon('chevron', 14)}</span></label>
+    ${artwork.routeField ? textField('Route number', 'route', 'inputmode="numeric" maxlength="3"') : ''}
+    <button class="plain-button full" data-action="catalogue" data-class="${entry.class}">Choose another drawing</button>`;
+}
+
+function distanceSettings() {
+  const { distanceRows, places, distances } = state();
+  return `${selectField('Roadway size', 'size', [['standard', 'Divided highway ≥ 70 km/h'], ['compact', 'All other roadways']])}
+    ${numberField('Panel width', 'panelWidth', 'Auto', 300, 18000)}
+    <div class="settings-divider"></div>
+    <div class="section-label">IA-4 legend</div>
+    <label class="field">Destinations<span class="select"><select data-field="distanceRows" aria-label="Destinations">
+      ${options([['1','One · Variant A'], ['2','Two · Variant B'], ['3','Three · Variant C']], String(distanceRows))}
+    </select>${icon('chevron', 14)}</span></label>
+    ${places.slice(0, Number(distanceRows)).map((place, i) => `<div class="field-row distance-row">
+      <label class="field">Destination ${i + 1}<input data-distance-row="${i}" data-column="places" maxlength="46" value="${escape(place)}"></label>
+      <label class="field">Distance (km)<input data-distance-row="${i}" data-column="distances" inputmode="numeric" maxlength="4" value="${escape(distances[i])}"></label>
+    </div>`).join('')}`;
 }
 
 function stageMarkup() {
@@ -254,10 +282,13 @@ function stageMarkup() {
 function render() {
   app.innerHTML = `<header class="site-header">
     <a class="brand" href="./" aria-label="Sign Studio home"><span class="brand-icon">${icon('logo', 25)}</span><span>Sign Studio<span class="brand-country">ALBERTA</span></span></a>
-    <button class="reference-button" data-action="references" aria-label="Reference library">${icon('book', 16)} <span>Reference library</span></button>
+    <div class="header-links">
+      <button class="reference-button" data-action="catalogue" aria-label="Sign catalogue">${icon('grid', 16)} <span>Sign catalogue</span></button>
+      <button class="reference-button" data-action="references" aria-label="Reference library">${icon('book', 16)} <span>Reference library</span></button>
+    </div>
   </header>
   <main class="container">
-    <div class="intro"><h1>Road sign generator</h1><p>Build orthographic Alberta guide signs from a template or a photo.</p></div>
+    <div class="intro"><h1>Road sign generator</h1><p>Build orthographic Alberta signs from catalogue drawings, templates or photos.</p></div>
     <nav class="modes" aria-label="Generator mode">
       <button data-mode="design" aria-current="${mode === 'design' ? 'page' : 'false'}">${icon('grid', 17)} Design mode</button>
       <button data-mode="photo" aria-current="${mode === 'photo' ? 'page' : 'false'}">${icon('camera', 17)} Photo reconstruction</button>
@@ -308,7 +339,7 @@ function renderArt(sign) {
     const scale = Math.min(Math.max(50, workArea.clientWidth - 110) / sign.width,
       Math.max(50, workArea.clientHeight - 95) / sign.height) * zoom;
     area.innerHTML = `<div class="sign-art ${drawing === 'outline' ? 'outline-art' : ''}" style="width:${sign.width * scale}px;height:${sign.height * scale}px">
-      <svg role="img" aria-label="${escape(state().destination || 'Road sign')}" viewBox="0 0 ${sign.width} ${sign.height}" xmlns="http://www.w3.org/2000/svg">${svgBody(sign, drawing === 'outline')}</svg>
+      <svg role="img" aria-label="${escape(sign.title || state().destination || 'Road sign')}" viewBox="0 0 ${sign.width} ${sign.height}" xmlns="http://www.w3.org/2000/svg">${svgBody(sign, drawing === 'outline')}</svg>
       ${showDimensions ? dimensions(sign) : ''}
     </div>`;
   }
@@ -318,16 +349,21 @@ function updateSign() {
   currentSign = makeSign(state());
   renderArt(currentSign);
   const { width, panelHeight, border, radius, photoDerived, widened, fitted } = currentSign;
-  const metrics = state().columns
+  const singleArtwork = state().template === 'source';
+  const metrics = singleArtwork
+    ? [['WIDTH', width], ['HEIGHT', panelHeight]]
+    : state().columns
     ? [['ASSEMBLY WIDTH', width], ['ASSEMBLY HEIGHT', panelHeight]]
     : [['PANEL WIDTH', width], ['PANEL HEIGHT', panelHeight], ['BORDER', border], ['CORNER RADIUS', radius]];
-  document.querySelector('#specs').classList.toggle('assembly-specs', Boolean(state().columns));
+  document.querySelector('#specs').classList.toggle('assembly-specs', singleArtwork || Boolean(state().columns));
   document.querySelector('#specs').innerHTML = showsSign() ? metrics.map(([label, size]) =>
     `<div class="spec"><span>${label}</span><strong>${format(size)} <small>mm</small></strong></div>`).join('') : '';
   const note = mode === 'photo' && photo.status ? photo.status
     : widened ? 'Panel width increased to fit the artwork and preserve side clearance.'
     : fitted ? 'Long lettering was reduced to fit the photo-derived layout.'
     : photoDerived ? 'IF-6 photo study · panel size and spacing are estimated.'
+    : singleArtwork ? 'Government of Alberta catalogue artwork · dimensions in millimetres.'
+    : state().template === 'distance' ? 'IA-4 catalogue layout · dimensions in millimetres.'
     : 'IA-101 catalogue geometry · dimensions in millimetres.';
   const previewNote = document.querySelector('#preview-note');
   previewNote.hidden = !showsSign() && !photo.status;
@@ -339,6 +375,7 @@ function updateSign() {
 
 function dialog(title, body) {
   const element = document.querySelector('#dialog');
+  element.classList.toggle('catalogue-modal', title === 'Sign catalogue');
   element.innerHTML = `<div class="dialog-heading"><h2 id="dialog-title">${title}</h2><button class="icon-button" data-action="close-dialog" aria-label="Close">${icon('close',20)}</button></div>${body}`;
   element.showModal();
 }
@@ -391,12 +428,57 @@ function referenceDialog() {
     ['IF', 'Freeway guide signs', 'freeway-guide-signs-class-if'],
     ['IX', 'Arrows and symbols', 'arrows-and-symbols-class-ix'],
   ];
-  dialog('Reference library', `<a class="dialog-option" href="https://www.alberta.ca/traffic-sign-catalogue" target="_blank" rel="noopener"><span>${icon('book',20)}</span><div><strong>Full Alberta Traffic Sign Catalogue</strong><small>All sign classes, PDFs and scaled drawing downloads</small></div>${icon('external',16)}</a>
+  dialog('Reference library', `<button class="dialog-option" data-action="catalogue"><span>${icon('grid',20)}</span><div><strong>Browse the catalogue in Sign Studio</strong><small>Search drawings, variants and specifications</small></div>${icon('right',16)}</button>
+    <a class="dialog-option" href="https://www.alberta.ca/traffic-sign-catalogue" target="_blank" rel="noopener"><span>${icon('book',20)}</span><div><strong>Full Alberta Traffic Sign Catalogue</strong><small>All sign classes, PDFs and scaled drawing downloads</small></div>${icon('external',16)}</a>
     <ul class="catalogue-links">${catalogueLinks.map(([code, title, slug]) => `<li><a href="https://open.alberta.ca/publications/traffic-sign-catalogue-${slug}" target="_blank" rel="noopener"><span>${code}</span> ${title} ${icon('external',14)}</a></li>`).join('')}</ul>
     <a class="dialog-option" href="https://open.alberta.ca/dataset/6cc3ee8b-8df6-4e7e-8746-e2879519f4b7/resource/fbd3f796-6baa-4050-acfd-d3263c2f73fb/download/class-ib-scaled-drawings.zip"><span>${icon('download',20)}</span><div><strong>Class IB scaled drawings</strong><small>Production PDFs and SVGs · ZIP</small></div>${icon('download',16)}</a>
     <a class="dialog-option" href="https://open.alberta.ca/publications/highway-guide-and-information-sign-manual" target="_blank" rel="noopener"><span>${icon('book',20)}</span><div><strong>Complete Highway Guide and Information Sign Manual</strong><small>See §A4.4 for route marker assemblies</small></div>${icon('external',16)}</a>
     <a class="dialog-option" href="${import.meta.env.BASE_URL}ia-101.pdf" target="_blank" rel="noopener"><span>${icon('file',20)}</span><div><strong>IA-101 Advance Junction Sign</strong><small>Traffic Sign Catalogue · January 2026</small></div>${icon('external',16)}</a>
     <a class="dialog-option" href="${import.meta.env.BASE_URL}alberta-guide-excerpts.pdf" target="_blank" rel="noopener"><span>${icon('file',20)}</span><div><strong>Guide manual excerpts</strong><small>Lettering, arrows, shields and IF-6 · September 2026</small></div>${icon('external',16)}</a>`);
+}
+
+function openDesign(settings) {
+  mode = 'design';
+  sessions.design = settings;
+  zoom = 1;
+  render();
+}
+
+async function openCatalogue(initialClass) {
+  dialog('Sign catalogue', '<div id="catalogue-browser"><p role="status">Loading the sign catalogue…</p></div>');
+  const body = document.querySelector('#catalogue-browser');
+  try {
+    const { showCatalogue } = await import('./catalogue-library.js');
+    await showCatalogue(body, {
+      templates, initialClass,
+      chooseTemplate: (key) => openDesign(defaultsFor(key)),
+      chooseDrawing: (entry, variant, artwork) => openDesign({
+        ...defaultsFor('source'), entry, variant, artwork, route: artwork.routeField?.default || '',
+      }),
+    });
+  } catch (error) {
+    body.textContent = error.message;
+  }
+}
+
+async function changeDrawingVariant(input) {
+  const current = state();
+  const variant = current.entry.variants.find((item) => item.key === input.value);
+  input.disabled = true;
+  try {
+    const { loadArtwork } = await import('./catalogue-library.js');
+    const artwork = await loadArtwork(current.entry, variant);
+    if (state() !== current || !input.isConnected) return;
+    current.variant = variant;
+    current.route = artwork.routeField ? (current.artwork.routeField ? current.route : artwork.routeField.default) : '';
+    current.artwork = artwork;
+    render();
+    document.querySelector('#source-variant').focus();
+  } catch (error) {
+    input.value = current.variant.key;
+    input.disabled = false;
+    toast(error.message);
+  }
 }
 
 function letteringDialog() {
@@ -420,7 +502,8 @@ function exportsDialog() {
     toast('Analyze a photo or load the Exit 243 example before exporting.');
     return;
   }
-  dialog('Export sign', `<p class="dialog-intro">${format(currentSign.width)} × ${format(currentSign.panelHeight)} mm ${state().columns ? 'overall assembly' : 'main panel'}</p>
+  const description = currentSign.source && !currentSign.panels.length ? 'symbol artwork' : state().columns ? 'overall assembly' : 'main panel';
+  dialog('Export sign', `<p class="dialog-intro">${format(currentSign.width)} × ${format(currentSign.panelHeight)} mm ${description}</p>
     <p class="dialog-intro">${escape(letteringSummary(currentSign))}</p>
     ${currentSign.drawings?.length ? `<p class="dialog-intro">Catalogue drawings used · ${escape(currentSign.drawings.join(', '))}</p>` : ''}
     <button class="dialog-option" data-action="export-svg"><span>${icon('file',20)}</span><div><strong>Color SVG</strong><small>Editable, filled vector paths in millimetres</small></div>${icon('download',16)}</button>
@@ -543,13 +626,16 @@ app.addEventListener('click', (event) => {
   }
   const action = button.dataset.action;
   if (action === 'references') return referenceDialog();
+  if (action === 'catalogue') return openCatalogue(button.dataset.class);
   if (action === 'lettering') return letteringDialog();
   if (action === 'exports') return exportsDialog();
   if (action === 'close-dialog') return document.querySelector('#dialog').close();
   if (action === 'analyze') return analyze();
   if (action === 'example') return loadExample();
   if (action.startsWith('export-')) {
-    const suffix = state().template === 'adaptive' ? 'photo-sign' : state().template === 'diagram' ? 'IF-6' : `IA-101-${templates[state().template].code}`;
+    const suffix = state().template === 'source' ? state().variant.key
+      : state().template === 'adaptive' ? 'photo-sign'
+      : state().template === 'distance' ? 'IA-4' : state().template === 'diagram' ? 'IF-6' : `IA-101-${templates[state().template].code}`;
     const name = `alberta-${suffix}`;
     if (action === 'export-obj') return download(objZip(currentSign, name), name + '.zip', 'application/zip');
     const outline = action === 'export-linework';
@@ -576,7 +662,8 @@ app.addEventListener('click', (event) => {
     return;
   }
   if (action === 'reset') {
-    sessions[mode] = state().template === 'adaptive' ? rebuildSettings(photo.result) : defaultsFor(state().template);
+    sessions[mode] = state().template === 'source' ? { ...state(), route: state().artwork.routeField?.default || '', thickness: 3 }
+      : state().template === 'adaptive' ? rebuildSettings(photo.result) : defaultsFor(state().template);
     if (mode === 'photo' && photo.result?.template) photo.status = 'Reconstruction settings restored.';
   }
   if (action === 'source' || action === 'rectified' || action === 'reconstruction') photo.view = action;
@@ -585,6 +672,7 @@ app.addEventListener('click', (event) => {
 
 app.addEventListener('change', (event) => {
   const input = event.target;
+  if (input.id === 'source-variant') return changeDrawingVariant(input);
   if (input.id === 'clearview-file') return loadClearviewFiles(input);
   if (input.id === 'photo-file') {
     if (input.files[0]) loadPhoto(input.files[0]);
@@ -609,6 +697,12 @@ app.addEventListener('change', (event) => {
 
 app.addEventListener('input', (event) => {
   const input = event.target;
+  if (input.dataset.distanceRow !== undefined) {
+    const column = input.dataset.column;
+    if (column === 'distances') input.value = input.value.replace(/\D/g, '').slice(0, 4);
+    state()[column][Number(input.dataset.distanceRow)] = input.value;
+    return updateSign();
+  }
   const field = input.dataset.field;
   const group = ['legend', 'arrows', 'shields', 'columns', 'upper'].find((name) => input.dataset[name] !== undefined);
   if (group) {
@@ -633,6 +727,7 @@ app.addEventListener('input', (event) => {
   if (field === 'exit') input.value = input.value.toUpperCase().replace(/[^0-9A-Z]/g, '').slice(0, 4);
   if (field === 'distance') input.value = input.value.replace(/,/g,'.').replace(/[^\d.]/g,'').replace(/(\..*)\./g, '$1');
   state()[field] = input.value;
+  if (field === 'distanceRows') return render();
   updateSign();
 });
 

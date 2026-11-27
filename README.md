@@ -9,7 +9,8 @@ npm run dev
 
 Use `npm run build` for a static site in `dist/` and `npm run preview` to serve that build locally. Photos, OCR, rendering, and exports run in the browser. The application bundles the OCR engine and language data, so it requires no API key or external OCR service.
 
-- **Design mode** includes IA-101 A1, A2 and A3 in both roadway sizes, plus a photo-derived IF-6 layout. Edit the legend, choose a route marker or diagram arrow, and adjust variable panel dimensions in millimetres.
+- **Design mode** includes IA-101 A1, A2 and A3 in both roadway sizes, all three IA-4 destination-distance variants, and a photo-derived IF-6 layout. Edit the legend, choose a route marker or diagram arrow, and adjust variable panel dimensions in millimetres.
+- **Sign catalogue** includes the source PDFs and archives for all 13 Alberta sign classes. Filter by class or generation availability, search sign IDs and catalogue specifications, and open exact drawing variants in Design mode. Source documents include searchable page text, with OCR transcripts labeled on outlined sheets. Fixed drawings use the artwork and dimensions in their source. The IB-100(A) route numeral can be edited in either plaque size. Symbols export as planar artwork, and sign faces with a cutline export with an extruded backing.
 - **Photo reconstruction** detects a candidate green sign panel and lets you frame the sign or route-marker assembly you want. It refines the selected edges before reading the sign. Analyze the photo to read the legend and choose a supported template. If there is no reliable match, the studio rebuilds the selected panel using the observed text positions, dividers, and recognized arrows and outlined route shields. Select another detected panel or drag, resize, and rotate the frame to select a different sign in the same image. Review or edit the lettering and symbol placement before exporting. For the Deerfoot Trail reconstruction, choose **Load Exit 243 example**.
 - **Exports** include filled and outline SVGs made entirely of paths, with dimensions in millimetres. The OBJ ZIP includes the mesh in metres, with Y up and the face toward positive Z, and its matching MTL. The 3 mm backing depth is an editable modeling default.
 
@@ -18,6 +19,19 @@ The January 2026 IA-101 catalogue supplies panel geometry and exact vectors for 
 Photo reconstruction supports adjacent Class IB direction stacks and a centered straight-ahead marker above two turning stacks, based on manual §A4.4.5. Recognized plaques use the scalable cutlines and face artwork from the Class IB production drawings. Standard-size route markers are 450 × 600 mm and standard tabs are 450 × 300 mm. The photo provides the arrangement and legends. Assembly gaps are estimated and overall dimensions are editable.
 
 The scripts in `scripts/` reproduce the extracted path data with Python and PyMuPDF. Pass the original supplied PDF to `extract_catalogue.py` and the complete September 2026 manual followed by the IA-101 PDF to `extract_manual.py`. Pass Alberta’s Class IX scaled drawings ZIP to `extract_scaled_arrows.py` for guide-sign arrows. Pass the Class IB scaled drawings ZIP to `extract_route_assembly.py` for marker, cardinal-tab and arrow-tab artwork.
+
+## Rebuild the catalogue
+
+The generated data lives in `public/catalogue`. It records each source file and its SHA-256 digest, PDF pages or archive members, catalogue sign IDs, recovered specification rows, and available drawing variants. Each artwork asset has a source reference and physical dimensions. Older annotated sheets supply fixed artwork only when their face geometry agrees with the published dimensions and enlargement factor. Variable legends require a template that implements the relevant drawing rules.
+
+Use Python with PyMuPDF, Pillow and Shapely 2.1, plus Tesseract on the command path.
+
+```sh
+python scripts/fetch_catalogue_sources.py /tmp/alberta-catalogue
+python scripts/build_catalogue_library.py /tmp/alberta-catalogue
+```
+
+Add `--refresh-index` to the download command to discover changes to Alberta’s source listings. Build output and OCR transcripts can be regenerated from the source cache. The government catalogue and licence are linked in the app.
 
 ## GitHub Pages
 

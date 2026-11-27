@@ -2,7 +2,7 @@ import '@fontsource-variable/manrope';
 import '@fontsource/ibm-plex-mono/400.css';
 import '@fontsource/ibm-plex-mono/500.css';
 import './style.css';
-import { defaultsFor, importClearview, installedClearview, loadFont, makeSign, objZip, svgBody, svgFile, templates } from './sign.js';
+import { clearviewSeries, defaultsFor, importClearview, installedClearview, loadFont, makeSign, objZip, svgBody, svgFile, templates } from './sign.js';
 
 const icons = {
   logo: '<rect x="4.9" y="4.9" width="14.2" height="14.2" rx="2.6" transform="rotate(45 12 12)"/><path d="M9 15V9h6m0 0-6 6m6-6v4"/>',
@@ -26,6 +26,7 @@ const icons = {
   image: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8" cy="8" r="1.5"/><path d="m3 17 5-5 3 3 4-5 6 7"/>',
   close: '<path d="m6 6 12 12M18 6 6 18"/>',
   file: '<path d="M6 3h8l4 4v14H6zM14 3v5h4m-9 4h6m-6 4h6"/>',
+  type: '<path d="M4 19 10 5l6 14M6 15h8m2-5h5m-2.5 0v9"/>',
   scan: '<path d="M4 8V4h4m8 0h4v4M4 16v4h4m12-4v4h-4M3 12h18"/>',
   box: '<path d="m12 2 9 5v10l-9 5-9-5V7l9-5Zm0 10 9-5m-9 5L3 7m9 5v10"/>',
 };
@@ -61,6 +62,8 @@ let noticeTimer;
 
 const state = () => sessions[mode];
 const isDiagram = () => state().template === 'diagram';
+const hasSign = () => mode === 'design' || Boolean(photo.result);
+const showsSign = () => mode === 'design' || Boolean(photo.result && photo.view === 'reconstruction');
 
 function thumbnail(key) {
   const sign = makeSign(defaultsFor(key));
@@ -76,9 +79,6 @@ function templateList() {
         <span class="template-text"><span class="code">${key === 'diagram' ? 'IF-6 · PHOTO STUDY' : 'IA-101 / ' + template.code}</span><strong>${template.title}</strong></span>
         ${state().template === key ? `<span class="template-check">${icon('check', 12)}</span>` : ''}
       </button>`).join('')}
-    </div>
-    <div class="source-card">
-      <div class="source-icon">${icon('book', 17)}</div><div><strong>Alberta sign standards</strong><p>Traffic Sign Catalogue &<br>Guide and Information Manual</p><button class="text-button" data-action="references">View sources ${icon('external', 13)}</button></div>
     </div>
   </section>`;
 }
@@ -98,7 +98,6 @@ function photoPanel() {
       ${photo.image && photo.candidates.length > 1 ? `<label class="field">Detected panel<span class="select"><select id="photo-panel">${options(photo.candidates.map((_, i) => [String(i), i === 0 && photo.assembly ? 'Whole assembly' : `Panel ${i + (photo.assembly ? 0 : 1)}`]), String(photo.candidate))}</select>${icon('chevron', 14)}</span></label>` : ''}
       <label class="field">Template match<span class="select"><select id="photo-type">${types}</select>${icon('chevron', 14)}</span></label>
       <button class="plain-button full" data-action="example">${icon('image', 16)} Load Exit 243 example</button>
-      <p class="side-note">The Exit 243 example opens the editable reconstruction based on the Deerfoot Trail photo.</p>
     </div>
     <div class="photo-steps"><strong>How to reconstruct</strong><ol><li>Upload the original photo.</li><li>Frame the sign or assembly you want.</li><li>Analyze and review the extracted fields.</li></ol></div>
   </section>`;
@@ -176,8 +175,8 @@ function configPanel() {
   const hasDirection = key === 'a2' || diagram;
   const directions = [['', 'None'], ...['NORTH', 'SOUTH', 'EAST', 'WEST', 'NORD', 'SUD', 'EST', 'OUEST'].map((s) => [s, s[0] + s.slice(1).toLowerCase()])];
   return `<aside class="panel settings" aria-labelledby="settings-title">
-    <div class="panel-heading settings-heading"><div class="heading-icon">${icon('layers', 17)}</div><div><h2 id="settings-title">Sign settings</h2><p>Configure your sign face</p></div><button class="icon-button reset-button" data-action="reset" title="Reset sign settings" aria-label="Reset sign settings">${icon('reset', 17)}</button></div>
-    <div class="settings-content">
+    <div class="panel-heading settings-heading"><div class="heading-icon">${icon('layers', 17)}</div><h2 id="settings-title">Sign settings</h2>${hasSign() ? `<button class="icon-button reset-button" data-action="reset" title="Reset sign settings" aria-label="Reset sign settings">${icon('reset', 17)}</button>` : ''}</div>
+    ${hasSign() ? `<div class="settings-content">
       <div class="section-label">Panel</div>
       ${key === 'adaptive' ? adaptiveSettings() : `${diagram ? `<div class="field-row">${numberField('Panel width', 'panelWidth', 'Auto', 1000, 18000)}${numberField('Panel height', 'panelHeight', '2000', 400, 5000)}</div>`
         : `${selectField('Roadway size', 'size', [['standard', 'Divided highway / interchange'], ['compact', 'All other roadways']])}${numberField('Panel width', 'panelWidth', 'Auto', 300, 18000)}`}
@@ -202,8 +201,12 @@ function configPanel() {
         ['none', 'None'],
       ])}` : ''}`}
       <details class="advanced"><summary>3D panel thickness ${icon('chevron',14)}</summary>${numberField('Backing depth', 'thickness', '3', 0.1, 150, 0.1)}</details>
+    </div>` : '<p class="settings-empty">Analyze a photo or load the example to edit the sign.</p>'}
+    <div class="settings-footer">
+      <button type="button" class="plain-button full lettering-button" data-action="lettering">${icon('type',16)} Sign lettering ${icon('right',14)}</button>
+      <p id="lettering-summary" class="lettering-summary"></p>
+      ${hasSign() ? `<button class="primary full" data-action="exports">${icon('download',17)} Export sign ${icon('chevron',14)}</button>` : ''}
     </div>
-    <div class="settings-footer"><button class="primary full" data-action="exports">${icon('download',17)} Export sign ${icon('chevron',14)}</button></div>
   </aside>`;
 }
 
@@ -212,11 +215,11 @@ function stageMarkup() {
     <div class="toolbar">
       <div class="preview-title"><span id="preview-title">Sign preview</span><span class="live-dot" title="Live preview"></span></div>
       <div class="preview-controls">
-        ${mode === 'photo' && (photo.image || photo.result) ?
+        ${mode === 'photo' ? (photo.image || photo.result ?
           `<div class="segmented photo-switch" aria-label="Photo view">
             ${photo.image ? `<button data-action="source" aria-pressed="${photo.view === 'source'}">Source</button>` : ''}
             ${photo.result?.rectified ? `<button data-action="rectified" aria-pressed="${photo.view === 'rectified'}">Rectified</button>` : ''}
-            <button data-action="reconstruction" aria-pressed="${photo.view === 'reconstruction'}">Rebuild</button></div>`
+            ${photo.result ? `<button data-action="reconstruction" aria-pressed="${photo.view === 'reconstruction'}">Rebuild</button>` : ''}</div>` : '')
           : `<div class="segmented" aria-label="Preview appearance"><button data-action="color" aria-pressed="${drawing === 'color'}">Color</button><button data-action="outline" aria-pressed="${drawing === 'outline'}">Linework</button></div>
         <button class="icon-button grid-button ${showGrid ? 'on' : ''}" data-action="grid" aria-pressed="${showGrid}" title="Toggle canvas grid" aria-label="Toggle canvas grid">${icon('grid', 16)}</button>`}
       </div>
@@ -224,7 +227,7 @@ function stageMarkup() {
     <div class="work-area ${showGrid ? 'with-grid' : ''}" id="work-area">
       <div id="artboard"></div>
     </div>
-    <div class="art-controls">
+    <div class="art-controls" ${showsSign() ? '' : 'hidden'}>
       <button class="plain-button dimension-toggle" aria-pressed="${showDimensions}" data-action="dimensions">${icon('ruler', 16)} Dimensions</button>
       <div class="zoom-controls">
         <button class="icon-button" data-action="zoom-out" aria-label="Zoom out">${icon('minus', 15)}</button>
@@ -242,13 +245,10 @@ function stageMarkup() {
 function render() {
   app.innerHTML = `<header class="site-header">
     <a class="brand" href="./" aria-label="Sign Studio home"><span class="brand-icon">${icon('logo', 25)}</span><span>Sign Studio<span class="brand-country">ALBERTA</span></span></a>
-    <button class="reference-button" data-action="references">${icon('book', 16)} <span>Reference library</span> ${icon('external', 14)}</button>
+    <button class="reference-button" data-action="references" aria-label="Reference library">${icon('book', 16)} <span>Reference library</span></button>
   </header>
   <main class="container">
-    <div class="intro">
-      <div><h1>Road sign generator</h1><p>Build orthographic Alberta guide signs from a template or a photo.</p></div>
-      <div class="source-tag"><span class="badge-dot"></span> ALBERTA · GUIDE SIGNS</div>
-    </div>
+    <div class="intro"><h1>Road sign generator</h1><p>Build orthographic Alberta guide signs from a template or a photo.</p></div>
     <nav class="modes" aria-label="Generator mode">
       <button data-mode="design" aria-current="${mode === 'design' ? 'page' : 'false'}">${icon('grid', 17)} Design mode</button>
       <button data-mode="photo" aria-current="${mode === 'photo' ? 'page' : 'false'}">${icon('camera', 17)} Photo reconstruction</button>
@@ -260,7 +260,7 @@ function render() {
     </div>
     <footer class="site-footer"><span>Alberta Sign Studio</span>${releaseLabel()}</footer>
   </main>
-  <dialog id="dialog"></dialog><div id="toast" role="status"></div>`;
+  <dialog id="dialog" aria-labelledby="dialog-title"></dialog><div id="toast" role="status"></div>`;
   updateSign();
 }
 
@@ -308,35 +308,51 @@ function renderArt(sign) {
 function updateSign() {
   currentSign = makeSign(state());
   renderArt(currentSign);
-  const { width, panelHeight, border, radius, approximate, photoDerived, widened, fitted } = currentSign;
+  const { width, panelHeight, border, radius, photoDerived, widened, fitted } = currentSign;
   const metrics = state().columns
     ? [['ASSEMBLY WIDTH', width], ['ASSEMBLY HEIGHT', panelHeight]]
     : [['PANEL WIDTH', width], ['PANEL HEIGHT', panelHeight], ['BORDER', border], ['CORNER RADIUS', radius]];
   document.querySelector('#specs').classList.toggle('assembly-specs', Boolean(state().columns));
-  document.querySelector('#specs').innerHTML = metrics.map(([label, size]) =>
-    `<div class="spec"><span>${label}</span><strong>${format(size)} <small>mm</small></strong></div>`).join('');
-  const art = mode !== 'photo' || photo.view === 'reconstruction' || !photo.image;
+  document.querySelector('#specs').innerHTML = showsSign() ? metrics.map(([label, size]) =>
+    `<div class="spec"><span>${label}</span><strong>${format(size)} <small>mm</small></strong></div>`).join('') : '';
   const note = mode === 'photo' && photo.status ? photo.status
     : widened ? 'Panel width increased to fit the artwork and preserve side clearance.'
     : fitted ? 'Long lettering was reduced to fit the photo-derived layout.'
     : photoDerived ? 'IF-6 photo study · panel size and spacing are estimated.'
-    : approximate ? 'Custom lettering uses PDF-derived glyphs where available. Spacing is approximate.'
     : 'IA-101 catalogue geometry · dimensions in millimetres.';
-  document.querySelector('#preview-note').innerHTML = `<span>${icon('info',14)} <span>${escape(note)}</span></span>
-    ${art && mode === 'photo' && photo.result ? `<div class="segmented" aria-label="Rebuild appearance"><button data-action="color" aria-pressed="${drawing === 'color'}">Color</button><button data-action="outline" aria-pressed="${drawing === 'outline'}">Linework</button></div>` : ''}`;
+  const previewNote = document.querySelector('#preview-note');
+  previewNote.hidden = !showsSign() && !photo.status;
+  previewNote.innerHTML = `<span>${icon('info',14)} <span>${escape(note)}</span></span>
+    ${mode === 'photo' && showsSign() ? `<div class="segmented" aria-label="Rebuild appearance"><button data-action="color" aria-pressed="${drawing === 'color'}">Color</button><button data-action="outline" aria-pressed="${drawing === 'outline'}">Linework</button></div>` : ''}`;
+  document.querySelector('#lettering-summary').textContent = hasSign() ? letteringSummary(currentSign) : fontStatus();
   document.querySelector('#zoom-value').textContent = `${Math.round(zoom * 100)}%`;
 }
 
 function dialog(title, body) {
   const element = document.querySelector('#dialog');
-  element.innerHTML = `<div class="dialog-heading"><h2>${title}</h2><button class="icon-button" data-action="close-dialog" aria-label="Close">${icon('close',20)}</button></div>${body}`;
+  element.innerHTML = `<div class="dialog-heading"><h2 id="dialog-title">${title}</h2><button class="icon-button" data-action="close-dialog" aria-label="Close">${icon('close',20)}</button></div>${body}`;
   element.showModal();
 }
 
 function fontStatus() {
   const series = installedClearview();
-  const status = series.length ? `Loaded ${series.join(', ')}.` : 'Choose ClearviewHwy font files or a ZIP containing them.';
-  return `${status} Files stay in this tab until you reload.`;
+  return series.length ? `Loaded ClearviewHwy ${series.join(', ')}.` : 'Load ClearviewHwy to typeset editable legends.';
+}
+
+function letteringSummary({ lettering }) {
+  const faces = Object.entries(clearviewSeries).filter(([role]) => lettering.has(role)).map(([, face]) => face);
+  const sources = [
+    lettering.has('drawing') && 'Alberta drawing outlines',
+    faces.length && `ClearviewHwy ${faces.join(', ')}`,
+    lettering.has('pdf') && 'PDF glyphs',
+    lettering.has('barlow') && 'Barlow substitute',
+  ].filter(Boolean);
+  return [
+    sources.length ? `${sources.join(' · ')}.` : '',
+    lettering.has('pdf') || lettering.has('barlow') ? 'Substitute spacing is estimated.' : '',
+    lettering.has('alternateSpacing') ? 'An alternate Clearview spacing series is in use.' : '',
+    lettering.has('missing') ? 'Some characters have no available glyph.' : '',
+  ].filter(Boolean).join(' ') || 'No lettering on this sign.';
 }
 
 async function loadClearviewFiles(input) {
@@ -351,7 +367,11 @@ async function loadClearviewFiles(input) {
   }
   const status = document.querySelector('#clearview-status');
   if (status) status.textContent = [fontStatus(), ...new Set(errors)].join(' ');
-  if (errors.length < files.length) updateSign();
+  if (errors.length < files.length) {
+    const diagramPreview = document.querySelector('[data-template="diagram"] .template-thumb');
+    if (diagramPreview) diagramPreview.innerHTML = thumbnail('diagram');
+    updateSign();
+  }
   input.value = '';
 }
 
@@ -359,13 +379,24 @@ function referenceDialog() {
   dialog('Reference library', `<p class="dialog-intro">Government of Alberta drawings and guidance used in the studio.</p>
     <a class="dialog-option" href="${import.meta.env.BASE_URL}ia-101.pdf" target="_blank" rel="noopener"><span>${icon('file',20)}</span><div><strong>IA-101 Advance Junction Sign</strong><small>Traffic Sign Catalogue · January 2026</small></div>${icon('external',16)}</a>
     <a class="dialog-option" href="${import.meta.env.BASE_URL}alberta-guide-excerpts.pdf" target="_blank" rel="noopener"><span>${icon('file',20)}</span><div><strong>Highway Guide and Information Sign Manual</strong><small>September 2026 · selected lettering, arrow, shield and IF-6 pages</small></div>${icon('external',16)}</a>
-    <label class="field font-picker">Use licensed ClearviewHwy files
-      <input id="clearview-file" type="file" accept=".otf,.ttf,.woff,.zip" multiple>
-    </label>
-    <p id="clearview-status" class="dialog-intro" aria-live="polite">${fontStatus()}</p>
-    <a class="dialog-option" href="https://www.clearviewhwy.com/home/clearview-type-system-display/" target="_blank" rel="noopener"><span>${icon('book',20)}</span><div><strong>ClearviewHwy font licensing</strong><small>Terminal Design</small></div>${icon('external',16)}</a>
     <a class="dialog-option" href="https://www.alberta.ca/traffic-sign-catalogue" target="_blank" rel="noopener"><span>${icon('book',20)}</span><div><strong>Alberta Traffic Sign Catalogue</strong><small>Official IA, IB, IF and IX drawings and scaled artwork</small></div>${icon('external',16)}</a>
     <a class="dialog-option" href="https://open.alberta.ca/publications/highway-guide-and-information-sign-manual" target="_blank" rel="noopener"><span>${icon('book',20)}</span><div><strong>Complete manual on Alberta Open Government</strong></div>${icon('external',16)}</a>`);
+}
+
+function letteringDialog() {
+  dialog('Sign lettering', `<p class="dialog-intro">Catalogue examples use the outlines from Alberta’s drawings. Editable legends use the matching ClearviewHwy face when loaded.</p>
+    <dl class="face-list">
+      <dt>5-W</dt><dd>Destinations and street names</dd>
+      <dt>5-W-R</dt><dd>Destinations on distance boards</dd>
+      <dt>4-W</dt><dd>Directions, distances and exit numbers</dd>
+      <dt>3-B</dt><dd>Dark route numerals</dd>
+    </dl>
+    <label class="field font-picker">Import licensed ClearviewHwy files
+      <input id="clearview-file" type="file" accept=".otf,.ttf,.woff,.zip" multiple aria-describedby="clearview-status clearview-help">
+    </label>
+    <p id="clearview-status" class="lettering-summary" aria-live="polite">${fontStatus()}</p>
+    <p id="clearview-help" class="dialog-intro">Choose OTF, TTF, WOFF or a ZIP. Fonts stay in this tab until you reload.</p>
+    <a class="dialog-option" href="https://www.clearviewhwy.com/home/clearview-type-system-display/" target="_blank" rel="noopener"><span>${icon('book',20)}</span><div><strong>ClearviewHwy font licensing</strong><small>Terminal Design</small></div>${icon('external',16)}</a>`);
 }
 
 function exportsDialog() {
@@ -374,6 +405,7 @@ function exportsDialog() {
     return;
   }
   dialog('Export sign', `<p class="dialog-intro">${format(currentSign.width)} × ${format(currentSign.panelHeight)} mm ${state().columns ? 'overall assembly' : 'main panel'}</p>
+    <p class="dialog-intro">${escape(letteringSummary(currentSign))}</p>
     <button class="dialog-option" data-action="export-svg"><span>${icon('file',20)}</span><div><strong>Color SVG</strong><small>Editable, filled vector paths in millimetres</small></div>${icon('download',16)}</button>
     <button class="dialog-option" data-action="export-linework"><span>${icon('layers',20)}</span><div><strong>Linework SVG</strong><small>Orthographic outlines with no fills</small></div>${icon('download',16)}</button>
     <button class="dialog-option" data-action="export-obj"><span>${icon('box',20)}</span><div><strong>OBJ + MTL</strong><small>ZIP containing metre-scale mesh and material files</small></div>${icon('download',16)}</button>`);
@@ -480,6 +512,7 @@ app.addEventListener('click', (event) => {
   }
   const action = button.dataset.action;
   if (action === 'references') return referenceDialog();
+  if (action === 'lettering') return letteringDialog();
   if (action === 'exports') return exportsDialog();
   if (action === 'close-dialog') return document.querySelector('#dialog').close();
   if (action === 'analyze') return analyze();

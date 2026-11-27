@@ -139,36 +139,60 @@ function fontSize(face, capHeight) {
   return capHeight * face.unitsPerEm / cap;
 }
 
-function textPath(value, capHeight, baseline, tracking = 0.1, series = 'dest', useClearview = true) {
+function textPath(lettering, value, capHeight, baseline, tracking = 0.1, series = 'dest', useClearview = true) {
   const text = String(value ?? '').normalize('NFC');
   if (!text.trim()) return [];
-  const clearview = useClearview && clearviewFonts.get(series);
-  if (clearview && [...text].every((char) => char === ' ' || clearview.charToGlyphIndex(char) > 0)) {
-    return [fontCommands(clearview.getPath(text, 0, baseline, fontSize(clearview, capHeight), { kerning: true }))];
-  }
+  const alternate = { dest: 'distanceDest', distanceDest: 'dest' }[series];
+  const faceKey = clearviewFonts.has(series) ? series : alternate;
+  const clearview = useClearview && clearviewFonts.get(faceKey);
+  const clearviewSize = clearview && fontSize(clearview, capHeight);
+  const kerning = { kerning: true };
   const size = font && fontSize(font, capHeight);
   const glyphs = manual[series === 'distanceDest' ? 'dest' : series];
   if (series === 'distanceDest') tracking *= .8;
   let offset = 0;
+  let run = '';
   const paths = [];
+  const flushRun = () => {
+    if (!run) return;
+    const outline = fontCommands(clearview.getPath(run, offset, baseline, clearviewSize, kerning));
+    if (outline.length) {
+      paths.push(outline);
+      lettering.add(faceKey);
+      if (faceKey !== series) lettering.add('alternateSpacing');
+    }
+    offset += clearview.getAdvanceWidth(run, clearviewSize, kerning);
+    run = '';
+  };
   for (const char of text) {
+    if (clearview && (char === ' ' || clearview.charToGlyphIndex(char) > 0)) {
+      run += char;
+      continue;
+    }
+    flushRun();
     if (char === ' ') {
       offset += capHeight * 0.6;
       continue;
     }
     const sample = glyphs[char];
     if (sample) {
+      lettering.add('pdf');
       paths.push(transform(sample.path, capHeight, offset, baseline));
       offset += (sample.width + tracking) * capHeight;
       continue;
     }
-    if (!font) continue;
+    if (!font) {
+      lettering.add('missing');
+      continue;
+    }
+    lettering.add(font.charToGlyphIndex(char) > 0 ? 'barlow' : 'missing');
     const glyph = font.charToGlyph(char);
     const left = glyph.getBoundingBox().x1 * size / font.unitsPerEm;
     const commands = fontCommands(glyph.getPath(offset - left, baseline, size));
     if (commands.length) paths.push(commands);
     offset += (glyph.getBoundingBox().x2 - glyph.getBoundingBox().x1) * size / font.unitsPerEm + tracking * capHeight;
   }
+  flushRun();
   return paths;
 }
 
@@ -191,7 +215,7 @@ function roundedRectangle(x, y, width, height, radius) {
   ];
 }
 
-function routeMarker(state, height, numeralCap) {
+function routeMarker(state, height, numeralCap, lettering) {
   if (!state.route || state.marker === 'none') return { width: 0, art: [] };
   const route = state.route;
   const special = { '1': 'trans1', '3': 'crowsnest', '16': 'trans16' }[route];
@@ -200,12 +224,16 @@ function routeMarker(state, height, numeralCap) {
   const model = manual.markers[type] || { ratio: 1, art: [['white', catalogue.shield[0]], ['black', catalogue.shield[1]]] };
   const width = model.ratio * height;
   const art = model.art.map(([material, path]) => ({ material, path: transform(path, height) }));
-  if (['trans1', 'trans16', 'crowsnest'].includes(type)) return { width, art };
+  if (['trans1', 'trans16', 'crowsnest'].includes(type)) {
+    lettering.add('drawing');
+    return { width, art };
+  }
   if (route === '36' && type === 'shield') {
+    lettering.add('drawing');
     art.push(...catalogue.shield.slice(2).map((path) => ({ material: 'black', path: transform(path, height) })));
   } else {
     const oval = type === 'oval';
-    const paths = center(textPath(route, numeralCap, 0, 0.1, 'routes'));
+    const paths = center(textPath(lettering, route, numeralCap, 0, 0.1, 'routes'));
     const [left, right] = bounds(paths);
     const fit = Math.min(1, width * 0.76 / (right - left || 1));
     art.push(...paths.map((path) => ({ material: 'black',
@@ -214,7 +242,7 @@ function routeMarker(state, height, numeralCap) {
   return { width, art };
 }
 
-function diagramSign(state) {
+function diagramSign(state, lettering) {
   const panelHeight = Number(state.panelHeight) || 2000;
   const requested = Number(state.panelWidth);
   const width = Math.max(Math.ceil(panelHeight * 1.9), requested || Math.round(panelHeight * 3.06));
@@ -234,9 +262,11 @@ function diagramSign(state) {
       ...roundedRectangle(x + b, y + b, w - b * 2, h - b * 2, Math.max(0, r - b))]]);
   };
   const label = (value, x, y, cap, tracking, available, material, series = 'dest') => {
-    const letters = value === 'Deerfoot Trail' && series === 'dest'
-      ? center(manual.deerfoot.map((path) => transform(path, cap * scale)))
-      : center(textPath(value, cap * scale, 0, tracking, series));
+    const useSample = value === 'Deerfoot Trail' && series === 'dest'
+      && !clearviewFonts.has('dest') && !clearviewFonts.has('distanceDest');
+    if (useSample) lettering.add('drawing');
+    const letters = center(useSample ? manual.deerfoot.map((path) => transform(path, cap * scale))
+      : textPath(lettering, value, cap * scale, 0, tracking, series));
     const [left, right] = bounds(letters);
     const fit = Math.min(1, available * rowRatio / (right - left || 1));
     add(letters.map((path) => transform(path, fit, x * rowRatio, y)), material);
@@ -254,7 +284,7 @@ function diagramSign(state) {
   }
   const y = (value) => tabHeight + value * scale;
   const s = Math.min(79 * scale, 98 * rowRatio);
-  const marker = routeMarker(state, s, s * 0.44);
+  const marker = routeMarker(state, s, s * 0.44, lettering);
   for (const { path, material } of marker.art) {
     add([transform(path, 1, 82 * rowRatio - marker.width / 2, y(26))], material);
   }
@@ -296,7 +326,7 @@ function diagramSign(state) {
     add([[['M', 416, 190], ['L', 416, 91], ['L', 391, 91], ['L', 431, 45], ['L', 471, 91],
       ['L', 446, 91], ['L', 446, 190], ['Z']].map(arrowPosition)]);
   }
-  return { width, height, panelHeight, border, radius, paths, panels, approximate: true, photoDerived: true, fitted, thickness,
+  return { width, height, panelHeight, border, radius, paths, panels, photoDerived: true, fitted, thickness,
     widened: requested > 0 && requested < width };
 }
 
@@ -306,7 +336,7 @@ export function arrowVertices(direction) {
   return flatten(scaledArrows.directions[direction])[0];
 }
 
-function drawRouteAssembly(state, width, height, thickness) {
+function drawRouteAssembly(state, width, height, thickness, lettering) {
   const paths = [], panels = [];
   const gutter = width * .012;
   const columnWidth = (width - gutter) / 2;
@@ -329,7 +359,8 @@ function drawRouteAssembly(state, width, height, thickness) {
       return [y, h];
     }
     function label(value, base, cap, centerX, maximum, series) {
-      const outlines = center(textPath(value, cap, 0, .11, series, column.green || series === 'routes'));
+      const matchingContrast = series === 'routes' ? ink === 'black' : ink === 'white';
+      const outlines = center(textPath(lettering, value, cap, 0, .11, series, matchingContrast));
       const [lo, hi] = bounds(outlines);
       const fit = Math.min(1, maximum / (hi - lo || 1));
       paths.push(...outlines.map((path) => ({ material: ink, path: transform(path, fit, centerX, base) })));
@@ -338,6 +369,7 @@ function drawRouteAssembly(state, width, height, thickness) {
     const marker = column.green && column.route === '1' ? 'trans1' : column.green && column.route === '16' ? 'trans16'
       : !column.green && Number(column.route) >= 500 ? 'oval' : 'shield';
     if (!column.green || marker.startsWith('trans')) {
+      lettering.add('drawing');
       paths.push(...manual.assemblies[marker].map(([material, path]) => ({ material, path: place(path, markerY, markerH) })));
     }
     if (!marker.startsWith('trans')) label(column.route, markerY + markerH * .76, markerH * .26, x + columnWidth / 2, columnWidth * .76, 'routes');
@@ -351,13 +383,13 @@ function drawRouteAssembly(state, width, height, thickness) {
         ? arrowY + arrowH * (.16 + n * .68) : x + (columnWidth - arrowW) / 2 + n * arrowW)]) });
     }
   }
-  return { width, height, panelHeight: height, border: 0, radius: 0, paths, panels, approximate: true, photoDerived: true, adaptive: true, thickness };
+  return { width, height, panelHeight: height, border: 0, radius: 0, paths, panels, photoDerived: true, adaptive: true, thickness };
 }
 
-function adaptiveSign(state) {
+function adaptiveSign(state, lettering) {
   const width = Number(state.panelWidth) || 2000;
   const height = Number(state.panelHeight) || 1000;
-  if (state.columns) return drawRouteAssembly(state, width, height, Math.max(.1, Number(state.thickness) || 3));
+  if (state.columns) return drawRouteAssembly(state, width, height, Math.max(.1, Number(state.thickness) || 3), lettering);
   const border = (state.borderRatio || 0) * height;
   const radius = border ? Math.min(height * .055, width * .055) : 0;
   const background = state.background === 'white' ? 'white' : 'green';
@@ -371,7 +403,7 @@ function adaptiveSign(state) {
     const distance = row.label?.startsWith('Distance') || /^\d+(?:[.,]\d+)?\s*(?:km|m)$/i.test(row.text);
     const cardinal = /^(NORTH|SOUTH|EAST|WEST|NORD|SUD|EST|OUEST)$/i.test(row.text.trim());
     const series = distance || cardinal ? 'small' : row.label?.startsWith('Destination') ? 'distanceDest' : 'dest';
-    const letters = textPath(row.text, 100, 0, .16, series, background === 'green');
+    const letters = textPath(lettering, row.text, 100, 0, .16, series, background === 'green');
     if (!letters.length) continue;
     const points = letters.flatMap((path) => path.flatMap(([, ...values]) =>
       values.flatMap((x, i) => i % 2 ? [] : [[x, values[i + 1]]])));
@@ -404,20 +436,25 @@ function adaptiveSign(state) {
       ...outline.map(scale),
       ...transform(outline, .89, .055, .045).map(scale),
     ] });
-    const lettering = center(textPath(shield.number, h * .43, y + h * .62, .1, 'routes', background === 'white'));
-    for (const path of lettering) paths.push({ material: foreground, path: transform(path, 1, x + w / 2) });
+    const digits = center(textPath(lettering, shield.number, h * .43, y + h * .62, .1, 'routes', background === 'white'));
+    for (const path of digits) paths.push({ material: foreground, path: transform(path, 1, x + w / 2) });
   }
   for (const divider of state.dividers || []) {
     paths.push({ material: foreground, path: roundedRectangle(width * .014, divider.y * height,
       width * .972, divider.height * height, 0) });
   }
   return { width, height, panelHeight: height, panelRadius: radius, border, radius, paths, panels: [[0, 0, width, height]],
-    approximate: true, photoDerived: true, adaptive: true, thickness: Math.max(.1, Number(state.thickness) || 3) };
+    photoDerived: true, adaptive: true, thickness: Math.max(.1, Number(state.thickness) || 3) };
 }
 
 export function makeSign(state) {
-  if (state.template === 'adaptive') return adaptiveSign(state);
-  if (state.template === 'diagram') return diagramSign(state);
+  const lettering = new Set();
+  const sign = state.template === 'adaptive' ? adaptiveSign(state, lettering)
+    : state.template === 'diagram' ? diagramSign(state, lettering) : catalogueSign(state, lettering);
+  return { ...sign, lettering };
+}
+
+function catalogueSign(state, lettering) {
   const template = templates[state.template];
   const size = template[state.size];
   const compact = state.size === 'compact';
@@ -430,25 +467,22 @@ export function makeSign(state) {
   const radius = compact ? 102 : 127;
   const margin = compact ? 203 : 254;
   const graphics = [];
-  let approximate = false;
   const add = (paths, material = 'white') => paths.forEach((path) => graphics.push({ path, material }));
-  const fallback = (value, height, y, spacing, series) => {
-    if (String(value).trim()) approximate = true;
-    return textPath(value, height, y, spacing, series);
-  };
+  const typeset = (value, height, y, spacing, series) => textPath(lettering, value, height, y, spacing, series);
   const compactSource = compact && state.template !== 'a3';
-  const sample = (field, scale, oldY, newY) => center(
-    exact[field].map((path) => transform(path, compactSource ? scale : 1, 0,
-      compactSource ? newY - oldY * scale : 0)),
-  );
+  const sample = (field, scale, oldY, newY) => {
+    lettering.add('drawing');
+    return center(exact[field].map((path) => transform(path, compactSource ? scale : 1, 0,
+      compactSource ? newY - oldY * scale : 0)));
+  };
   function destination(field, index) {
     const value = state[field]?.trim() || '';
     add(value === template.defaults[field]
       ? sample(field, cap / 254, original.rows[index], size.rows[index])
-      : center(fallback(value, cap, size.rows[index], 0.23)));
+      : center(typeset(value, cap, size.rows[index], 0.23)));
   }
 
-  const marker = size.shield ? routeMarker(state, size.shield, small) : { width: 0, art: [] };
+  const marker = size.shield ? routeMarker(state, size.shield, small, lettering) : { width: 0, art: [] };
   if (marker.width) {
     const s = size.shield;
     let shift = -marker.width / 2;
@@ -457,7 +491,7 @@ export function makeSign(state) {
       const directionY = size.top + s * 0.656;
       directionPaths = state.direction === template.defaults.direction
         ? sample('direction', small / 203, original.top + original.shield * 0.656, directionY)
-        : center(fallback(state.direction, small, directionY, 0.16, 'small'));
+        : center(typeset(state.direction, small, directionY, 0.16, 'small'));
       const [lo, hi] = bounds(directionPaths);
       const gap = Math.round(s * 0.43);
       shift = -(marker.width + gap + hi - lo) / 2;
@@ -466,9 +500,8 @@ export function makeSign(state) {
     for (const { path, material } of marker.art) {
       add([transform(path, 1, shift, size.top)], material);
     }
-    if (state.route !== '36') approximate = true;
   } else if (state.template === 'a2' && state.direction) {
-    add(center(fallback(state.direction, small, size.top + size.shield * 0.656, 0.16, 'small')));
+    add(center(typeset(state.direction, small, size.top + size.shield * 0.656, 0.16, 'small')));
   }
 
   destination('destination', 0);
@@ -479,8 +512,8 @@ export function makeSign(state) {
     add(sample('legend', small / 203, original.rows.at(-1), baseline));
   } else {
     const prefix = sample('prefix', small / 203, original.rows.at(-1), baseline);
-    const number = fallback(state.distance, small, baseline, 0.14, 'small');
-    const unit = state.distance ? fallback(state.unit, unitCap, baseline, 0.12, 'small') : [];
+    const number = typeset(state.distance, small, baseline, 0.14, 'small');
+    const unit = state.distance ? typeset(state.unit, unitCap, baseline, 0.12, 'small') : [];
     const [, prefixEnd] = bounds(prefix);
     const [numberStart, numberEnd] = bounds(number);
     const numberShift = prefixEnd + small * 0.65 - numberStart;
@@ -503,7 +536,7 @@ export function makeSign(state) {
     ...graphics.map(({ material, path }) => ({ material, path: transform(path, 1, width / 2) })),
   ];
   return { width, height, panelHeight: height, border, radius, margin, paths, panels: [[0, 0, width, height]],
-    approximate, widened: requested > 0 && requested < width,
+    widened: requested > 0 && requested < width,
     thickness: Math.max(0.1, Number(state.thickness) || 3) };
 }
 

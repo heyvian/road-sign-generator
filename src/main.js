@@ -335,7 +335,7 @@ function dialog(title, body) {
 
 function fontStatus() {
   const series = installedClearview();
-  const status = series.length ? `Loaded ${series.join(', ')}.` : 'Load 5-W, 5-W-R, 4-W, or 3-B.';
+  const status = series.length ? `Loaded ${series.join(', ')}.` : 'Choose ClearviewHwy font files or a ZIP containing them.';
   return `${status} Files stay in this tab until you reload.`;
 }
 
@@ -360,7 +360,7 @@ function referenceDialog() {
     <a class="dialog-option" href="${import.meta.env.BASE_URL}ia-101.pdf" target="_blank" rel="noopener"><span>${icon('file',20)}</span><div><strong>IA-101 Advance Junction Sign</strong><small>Traffic Sign Catalogue · January 2026</small></div>${icon('external',16)}</a>
     <a class="dialog-option" href="${import.meta.env.BASE_URL}alberta-guide-excerpts.pdf" target="_blank" rel="noopener"><span>${icon('file',20)}</span><div><strong>Highway Guide and Information Sign Manual</strong><small>September 2026 · selected lettering, arrow, shield and IF-6 pages</small></div>${icon('external',16)}</a>
     <label class="field font-picker">Use licensed ClearviewHwy files
-      <input id="clearview-file" type="file" accept=".otf,.ttf,.woff" multiple>
+      <input id="clearview-file" type="file" accept=".otf,.ttf,.woff,.zip" multiple>
     </label>
     <p id="clearview-status" class="dialog-intro" aria-live="polite">${fontStatus()}</p>
     <a class="dialog-option" href="https://www.clearviewhwy.com/home/clearview-type-system-display/" target="_blank" rel="noopener"><span>${icon('book',20)}</span><div><strong>ClearviewHwy font licensing</strong><small>Terminal Design</small></div>${icon('external',16)}</a>

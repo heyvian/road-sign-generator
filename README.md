@@ -16,3 +16,7 @@ Use `npm run build` for a static site in `dist/` and `npm run preview` to serve 
 The January 2026 IA-101 catalogue supplies panel geometry and exact vectors for the illustrated legends. The September 2026 *Highway Guide and Information Sign Manual* supplies sample lettering and numerals, route markers, and IX-20 diagrams. Custom text uses these extracted glyphs where available and Barlow Semi Condensed for missing characters. Intercharacter spacing is estimated. IF-6 photo geometry and overall scale are estimates and can be adjusted with measured panel dimensions. Reference PDFs are available from the app’s Reference library.
 
 The scripts in `scripts/` reproduce the extracted path data with Python and PyMuPDF. Pass the original supplied PDF to `extract_catalogue.py` and the complete September 2026 manual followed by the IA-101 PDF to `extract_manual.py`.
+
+## GitHub Pages
+
+In the repository's **Settings → Pages**, set **Source** to **GitHub Actions**. The **Deploy to GitHub Pages** workflow builds and uploads `dist/` on pushes to `main`. To publish immediately after changing the setting, run the workflow manually from the **Actions** tab.

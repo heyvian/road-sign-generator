@@ -3,6 +3,7 @@ import { zipSync, strToU8 } from 'fflate';
 import fontUrl from '@fontsource/barlow-semi-condensed/files/barlow-semi-condensed-latin-600-normal.woff?url';
 import catalogue from './catalogue.json';
 import manual from './manual.json';
+import scaledArrows from './scaled-arrows.json';
 
 export const templates = {
   a1: {
@@ -215,12 +216,12 @@ function diagramSign(state) {
         add([[['M', a-dy,b+dx],['L', a+dy,b-dx],['L', c+dy,d-dx],['L', c-dy,d+dx],['Z']].map(arrowPosition)], 'green');
       }
     }
-  } else if (state.arrow in manual.arrows) {
-    const { path, ratio } = manual.arrows[state.arrow];
+  } else if (state.arrow in scaledArrows.diagrams) {
+    const { path, ratio } = scaledArrows.diagrams[state.arrow];
     const arrowHeight = 155 * scale;
     const arrowWidth = Math.min(arrowHeight * ratio, 153 * rowRatio);
     add([path.map(([op, ...values]) => [op, ...values.map((value, i) => i % 2
-      ? y(36) + value * arrowHeight : 431 * rowRatio + (value / ratio - 0.5) * arrowWidth)])]);
+      ? y(36) + value * arrowHeight : 431 * rowRatio + (value - 0.5) * arrowWidth)])]);
   } else if (state.arrow === 'straight') {
     add([[['M', 416, 190], ['L', 416, 91], ['L', 391, 91], ['L', 431, 45], ['L', 471, 91],
       ['L', 446, 91], ['L', 446, 190], ['Z']].map(arrowPosition)]);
@@ -229,15 +230,64 @@ function diagramSign(state) {
     widened: requested > 0 && requested < width };
 }
 
-export const arrowDirections = Object.keys(manual.directionalArrows);
+export const arrowDirections = Object.keys(scaledArrows.directions);
 
 export function arrowVertices(direction) {
-  return flatten(manual.directionalArrows[direction])[0];
+  return flatten(scaledArrows.directions[direction])[0];
+}
+
+function drawRouteAssembly(state, width, height, thickness) {
+  const paths = [], panels = [];
+  const gutter = width * .012;
+  const columnWidth = (width - gutter) / 2;
+  for (const [index, column] of state.columns.entries()) {
+    const x = index * (columnWidth + gutter);
+    const panelColor = column.green ? 'green' : 'white';
+    const ink = column.green ? 'white' : 'black';
+    const place = (path, y, h) => path.map(([op, ...values]) => [op, ...values.map((n, i) =>
+      i % 2 ? y + n * h : x + n * columnWidth)]);
+    function plaque(top, amount) {
+      const y = top * height, h = amount * height;
+      const radius = Math.min(h, columnWidth) * .07;
+      const edge = Math.min(h, columnWidth) * .025;
+      panels.push([x, y, columnWidth, h, radius]);
+      paths.push({ material: panelColor, path: roundedRectangle(x, y, columnWidth, h, radius), depth: 0 });
+      paths.push({ material: ink, path: [
+        ...roundedRectangle(x, y, columnWidth, h, radius),
+        ...roundedRectangle(x + edge, y + edge, columnWidth - 2 * edge, h - 2 * edge, radius - edge),
+      ] });
+      return [y, h];
+    }
+    function label(value, base, cap, centerX, maximum, series) {
+      const outlines = center(textPath(value, cap, 0, .11, series));
+      const [lo, hi] = bounds(outlines);
+      const fit = Math.min(1, maximum / (hi - lo || 1));
+      paths.push(...outlines.map((path) => ({ material: ink, path: transform(path, fit, centerX, base) })));
+    }
+    const [markerY, markerH] = plaque(0, .492);
+    const marker = column.green && column.route === '1' ? 'trans1' : column.green && column.route === '16' ? 'trans16'
+      : !column.green && Number(column.route) >= 500 ? 'oval' : 'shield';
+    if (!column.green || marker.startsWith('trans')) {
+      paths.push(...manual.assemblies[marker].map(([material, path]) => ({ material, path: place(path, markerY, markerH) })));
+    }
+    if (!marker.startsWith('trans')) label(column.route, markerY + markerH * .76, markerH * .26, x + columnWidth / 2, columnWidth * .76, 'routes');
+    const [directionY, directionH] = plaque(.507, .229);
+    label(column.direction, directionY + directionH * .75, directionH * .54, x + columnWidth / 2, columnWidth * .86, 'small');
+    const [arrowY, arrowH] = plaque(.751, .249);
+    const arrow = scaledArrows.directions[column.arrow];
+    if (arrow) {
+      const arrowW = columnWidth * (['up','down'].includes(column.arrow) ? .39 : .66);
+      paths.push({ material: ink, path: arrow.map(([op, ...values]) => [op, ...values.map((n, i) => i % 2
+        ? arrowY + arrowH * (.16 + n * .68) : x + (columnWidth - arrowW) / 2 + n * arrowW)]) });
+    }
+  }
+  return { width, height, panelHeight: height, border: 0, radius: 0, paths, panels, approximate: true, photoDerived: true, adaptive: true, thickness };
 }
 
 function adaptiveSign(state) {
   const width = Number(state.panelWidth) || 2000;
   const height = Number(state.panelHeight) || 1000;
+  if (state.columns) return drawRouteAssembly(state, width, height, Math.max(.1, Number(state.thickness) || 3));
   const border = (state.borderRatio || 0) * height;
   const radius = border ? Math.min(height * .055, width * .055) : 0;
   const background = state.background === 'white' ? 'white' : 'green';
@@ -264,7 +314,7 @@ function adaptiveSign(state) {
   }
   for (const arrow of state.arrows || []) {
     if (arrow.direction === 'none') continue;
-    const path = manual.directionalArrows[arrow.direction].map(([op, ...values]) => [op, ...values.map((value, i) => i % 2
+    const path = scaledArrows.directions[arrow.direction].map(([op, ...values]) => [op, ...values.map((value, i) => i % 2
       ? (arrow.y + value * arrow.height) * height : (arrow.x + value * arrow.width) * width)]);
     paths.push({ material: foreground, path });
   }
@@ -474,8 +524,8 @@ export function objFiles(sign, basename) {
     });
   }
   obj.push('o Panel_Backing', `usemtl ${materials.aluminum.name}`);
-  for (const [x, y, width, height] of sign.panels) {
-    const [panel] = flatten(roundedRectangle(x, y, width, height, sign.panelRadius || 0));
+  for (const [x, y, width, height, radius = sign.panelRadius || 0] of sign.panels) {
+    const [panel] = flatten(roundedRectangle(x, y, width, height, radius));
     const front = vertices(panel, 0);
     const back = vertices(panel, -sign.thickness);
     obj.push('f ' + panel.map((_, i) => back + i).join(' '));

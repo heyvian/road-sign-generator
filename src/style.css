@@ -129,6 +129,7 @@ h1, h2, h3, p { margin: 0; }
 #zoom-value { min-width: 40px; font-size: 11px; text-align: center; }
 .control-rule { width: 1px; height: 16px; background: var(--line); margin: 0 4px; }
 .specs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.assembly-specs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .spec { padding: 12px 13px; border-right: 1px solid #e7ebe5; min-width: 0; }
 .spec:last-child { border: 0; }
 .spec > span { display: block; color: #697970; font: 500 9px var(--mono); letter-spacing: .035em; white-space: nowrap; }

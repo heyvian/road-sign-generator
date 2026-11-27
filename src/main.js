@@ -83,7 +83,7 @@ function templateList() {
 }
 
 function photoPanel() {
-  const types = options([['auto', 'Auto-detect layout'], ['adaptive', 'Follow photo layout'], ...Object.entries(templates).map(([key,t]) => [key, (key === 'diagram' ? 'IF-6' : 'IA-101 ' + t.code) + ' · ' + t.title])], photo.type);
+  const types = options([['auto', 'Auto-detect layout'], ['adaptive', 'Follow photo layout'], ['assembly', 'Route-marker assembly'], ...Object.entries(templates).map(([key,t]) => [key, (key === 'diagram' ? 'IF-6' : 'IA-101 ' + t.code) + ' · ' + t.title])], photo.type);
   return `<section class="sidebar panel photo-panel" aria-labelledby="photo-title">
     <div class="panel-heading"><div class="heading-icon">${icon('camera', 17)}</div><div><h2 id="photo-title">Source photo</h2><p>Upload a guide sign image</p></div></div>
     <div class="photo-side">
@@ -94,12 +94,12 @@ function photoPanel() {
         <span class="mono media-spec">JPG, PNG, WEBP · 30 MB</span>
       </label>
       <input class="visually-hidden" id="photo-file" type="file" accept="image/jpeg,image/png,image/webp,image/avif,image/heic">
-      ${photo.image && photo.candidates.length > 1 ? `<label class="field">Detected panel<span class="select"><select id="photo-panel">${options(photo.candidates.map((_, i) => [String(i), `Panel ${i + 1}`]), String(photo.candidate))}</select>${icon('chevron', 14)}</span></label>` : ''}
+      ${photo.image && photo.candidates.length > 1 ? `<label class="field">Detected panel<span class="select"><select id="photo-panel">${options(photo.candidates.map((_, i) => [String(i), i === 0 && photo.assembly ? 'Whole assembly' : `Panel ${i + (photo.assembly ? 0 : 1)}`]), String(photo.candidate))}</select>${icon('chevron', 14)}</span></label>` : ''}
       <label class="field">Template match<span class="select"><select id="photo-type">${types}</select>${icon('chevron', 14)}</span></label>
       <button class="plain-button full" data-action="example">${icon('image', 16)} Load Exit 243 example</button>
       <p class="side-note">The Exit 243 example opens the editable reconstruction based on the Deerfoot Trail photo.</p>
     </div>
-    <div class="photo-steps"><strong>How to reconstruct</strong><ol><li>Upload the original photo.</li><li>Align four handles to the main panel.</li><li>Analyze and review the extracted fields.</li></ol></div>
+    <div class="photo-steps"><strong>How to reconstruct</strong><ol><li>Upload the original photo.</li><li>Frame the sign or assembly you want.</li><li>Analyze and review the extracted fields.</li></ol></div>
   </section>`;
 }
 
@@ -125,16 +125,27 @@ function placementFields(item, group, index) {
       data-${group}="${index}" data-placement="${key}" value="${(100 * item[key]).toFixed(1)}"></label>`).join('');
 }
 
+function assemblySettings() {
+  return state().columns.map((column, index) => `<div class="section-label">${index ? 'Right' : 'Left'} marker</div>
+    <label class="field">Route number<input data-columns="${index}" data-placement="route" type="text" inputmode="numeric" maxlength="3" value="${escape(column.route)}"></label>
+    <label class="field">Cardinal direction<input data-columns="${index}" data-placement="direction" type="text" maxlength="6" value="${escape(column.direction)}"></label>
+    <label class="field">Arrow<span class="select"><select data-columns="${index}" data-placement="arrow">
+      ${options([['none','None'],['up','Up'],['down','Down'],['left','Left'],['right','Right'],['up-left','Up left'],['up-right','Up right']], column.arrow)}
+    </select>${icon('chevron',14)}</span></label>`).join('');
+}
+
 function adaptiveSettings() {
   const rows = state().legend || [];
+  if (state().columns) return `<div class="field-row">${numberField('Panel width', 'panelWidth', '720', 100, 18000)}
+    ${numberField('Panel height', 'panelHeight', '1000', 100, 10000)}</div>${assemblySettings()}`;
   return `<div class="field-row">${numberField('Panel width', 'panelWidth', '2000', 100, 18000)}
     ${numberField('Panel height', 'panelHeight', '1000', 100, 10000)}</div>
     ${selectField('Panel color', 'background', [['green','Green'],['white','White']])}
     <div class="settings-divider"></div>
     <div class="section-label">Recognized legend</div>
     ${rows.map((row, index) => `<details class="advanced">
-      <summary>Text ${index + 1} · ${escape(row.text || 'Empty')}${row.confidence < 72 ? ' · check spelling' : ''} ${icon('chevron',14)}</summary>
-      <label class="field">Text ${index + 1}<input data-legend="${index}" data-placement="text" type="text" value="${escape(row.text)}" maxlength="72"></label>
+      <summary>${escape(row.label || `Text ${index + 1}`)} · ${escape(row.text || 'Empty')}${row.confidence < 72 ? ' · check spelling' : ''} ${icon('chevron',14)}</summary>
+      <label class="field">${escape(row.label || `Text ${index + 1}`)}<input data-legend="${index}" data-placement="text" type="text" value="${escape(row.text)}" maxlength="72"></label>
       <div class="field-row">${placementFields(row, 'legend', index)}</div>
     </details>`).join('')}
     ${(state().arrows || []).map((arrow, index) => `<details class="advanced">
@@ -291,10 +302,10 @@ function updateSign() {
   currentSign = makeSign(state());
   renderArt(currentSign);
   const { width, panelHeight, border, radius, approximate, photoDerived, widened, fitted } = currentSign;
-  const metrics = [
-    ['PANEL WIDTH', width], ['PANEL HEIGHT', panelHeight],
-    ['BORDER', border], ['CORNER RADIUS', radius],
-  ];
+  const metrics = state().columns
+    ? [['ASSEMBLY WIDTH', width], ['ASSEMBLY HEIGHT', panelHeight]]
+    : [['PANEL WIDTH', width], ['PANEL HEIGHT', panelHeight], ['BORDER', border], ['CORNER RADIUS', radius]];
+  document.querySelector('#specs').classList.toggle('assembly-specs', Boolean(state().columns));
   document.querySelector('#specs').innerHTML = metrics.map(([label, size]) =>
     `<div class="spec"><span>${label}</span><strong>${format(size)} <small>mm</small></strong></div>`).join('');
   const art = mode !== 'photo' || photo.view === 'reconstruction' || !photo.image;
@@ -319,6 +330,7 @@ function referenceDialog() {
   dialog('Reference library', `<p class="dialog-intro">Government of Alberta drawings and guidance used in the studio.</p>
     <a class="dialog-option" href="${import.meta.env.BASE_URL}ia-101.pdf" target="_blank" rel="noopener"><span>${icon('file',20)}</span><div><strong>IA-101 Advance Junction Sign</strong><small>Traffic Sign Catalogue · January 2026</small></div>${icon('external',16)}</a>
     <a class="dialog-option" href="${import.meta.env.BASE_URL}alberta-guide-excerpts.pdf" target="_blank" rel="noopener"><span>${icon('file',20)}</span><div><strong>Highway Guide and Information Sign Manual</strong><small>September 2026 · selected lettering, arrow, shield and IF-6 pages</small></div>${icon('external',16)}</a>
+    <a class="dialog-option" href="https://www.alberta.ca/traffic-sign-catalogue" target="_blank" rel="noopener"><span>${icon('book',20)}</span><div><strong>Alberta Traffic Sign Catalogue</strong><small>Official IA, IB, IF and IX drawings and scaled artwork</small></div>${icon('external',16)}</a>
     <a class="dialog-option" href="https://open.alberta.ca/publications/highway-guide-and-information-sign-manual" target="_blank" rel="noopener"><span>${icon('book',20)}</span><div><strong>Complete manual on Alberta Open Government</strong></div>${icon('external',16)}</a>`);
 }
 
@@ -327,7 +339,7 @@ function exportsDialog() {
     toast('Analyze a photo or load the Exit 243 example before exporting.');
     return;
   }
-  dialog('Export sign', `<p class="dialog-intro">${format(currentSign.width)} × ${format(currentSign.panelHeight)} mm main panel</p>
+  dialog('Export sign', `<p class="dialog-intro">${format(currentSign.width)} × ${format(currentSign.panelHeight)} mm ${state().columns ? 'overall assembly' : 'main panel'}</p>
     <button class="dialog-option" data-action="export-svg"><span>${icon('file',20)}</span><div><strong>Color SVG</strong><small>Editable, filled vector paths in millimetres</small></div>${icon('download',16)}</button>
     <button class="dialog-option" data-action="export-linework"><span>${icon('layers',20)}</span><div><strong>Linework SVG</strong><small>Orthographic outlines with no fills</small></div>${icon('download',16)}</button>
     <button class="dialog-option" data-action="export-obj"><span>${icon('box',20)}</span><div><strong>OBJ + MTL</strong><small>ZIP containing metre-scale mesh and material files</small></div>${icon('download',16)}</button>`);
@@ -363,9 +375,9 @@ async function loadPhoto(file) {
     if (token !== photo.token) return URL.revokeObjectURL(image.src);
     if (photo.image) URL.revokeObjectURL(photo.image.src);
     const target = engine.findPanel(image);
-    Object.assign(photo, { image, corners: target.corners.slice(), candidates: target.candidates, candidate: 0, name: file.name, result: null, view: 'source',
-      status: target.automatic ? 'Panel detected. Align the four handles to its outer edges before analyzing.'
-        : 'Drag the four handles to the corners of the main sign. Keep any exit tab outside the outline.' });
+    Object.assign(photo, { image, corners: target.corners.slice(), candidates: target.candidates, assembly: target.assembly, candidate: 0, name: file.name, result: null, view: 'source',
+      status: target.automatic ? 'Panel detected. Adjust the frame to select the sign.'
+        : 'Frame the main sign face. Leave separate exit tabs outside the frame.' });
     if (mode === 'photo') render();
   } catch (error) {
     if (token === photo.token && mode === 'photo') toast(error.message);
@@ -373,7 +385,7 @@ async function loadPhoto(file) {
 }
 
 function copyAdaptiveElements(values) {
-  return { legend: values.legend.map((row) => ({ ...row })), arrows: values.arrows.map((arrow) => ({ ...arrow })), shields: values.shields.map((shield) => ({ ...shield })) };
+  return { ...(values.columns ? { columns: values.columns.map((column) => ({ ...column })) } : {}), legend: values.legend.map((row) => ({ ...row })), arrows: values.arrows.map((arrow) => ({ ...arrow })), shields: values.shields.map((shield) => ({ ...shield })) };
 }
 
 async function analyze() {
@@ -393,7 +405,8 @@ async function analyze() {
     const review = Object.keys(confidences).filter((key) => !values[key] || confidences[key] < 72).map((key) =>
       ({ route: 'highway number', secondary: 'right/second destination', tertiary: 'additional right line', exit: 'exit number' })[key] || key);
     photo.status = template === 'adaptive'
-      ? 'Photo layout · compare the text and symbols with the source. Panel size is estimated.'
+      ? values.columns ? 'Route-marker assembly · verify the routes and arrows. Scale is estimated.'
+        : 'Photo layout · compare the text and symbols with the source. Panel size is estimated.'
       : review.length
       ? `Review OCR: ${review.join(', ')}. Width is estimated from the photo.`
       : 'Review the recognized legend and estimated width before exporting.';
@@ -502,17 +515,17 @@ app.addEventListener('change', (event) => {
 app.addEventListener('input', (event) => {
   const input = event.target;
   const field = input.dataset.field;
-  const group = ['legend', 'arrows', 'shields'].find((name) => input.dataset[name] !== undefined);
+  const group = ['legend', 'arrows', 'shields', 'columns'].find((name) => input.dataset[name] !== undefined);
   if (group) {
     const key = input.dataset.placement;
     if (input.type === 'number' && (!input.value || !input.validity.valid)) return;
     const item = state()[group][Number(input.dataset[group])];
-    if (key === 'number') input.value = input.value.replace(/\D/g, '').slice(0, 3);
+    if (key === 'number' || key === 'route' && group === 'columns') input.value = input.value.replace(/\D/g, '').slice(0, 3);
     item[key] = input.type === 'number' ? Number(input.value) / 100 : input.value;
-    if (['text','direction','number'].includes(key)) {
+    if (group !== 'columns' && ['text','direction','number'].includes(key)) {
       const summary = input.closest('details').querySelector('summary');
       summary.firstChild.textContent = group === 'legend'
-        ? `Text ${Number(input.dataset[group]) + 1} · ${item.text || 'Empty'} `
+        ? `${item.label || `Text ${Number(input.dataset[group]) + 1}`} · ${item.text || 'Empty'} `
         : group === 'arrows' ? `Arrow ${Number(input.dataset[group]) + 1} · ${item.direction} `
         : `Route shield ${Number(input.dataset[group]) + 1} · ${item.number || 'check number'} `;
     }

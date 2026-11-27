@@ -83,25 +83,6 @@ def main():
     glyph_row(routes, regional_markers, "592", [72, 73, 74], 165.30, 41.48)
     glyph_row(routes, exit_direction, "7", [48], 204.50, 10.77)
 
-    arrows = {}
-    for name, index in [("official-split", 72), ("official-right", 143)]:
-        drawing = examples[index]
-        rect = drawing["rect"]
-        arrows[name] = {
-            "ratio": rect.width / rect.height,
-            "path": extract(drawing, rect.tl, 1 / rect.height),
-        }
-
-    directional_arrows = {}
-    arrow_table = manual[19].get_drawings()
-    for name, index in [("left", 129), ("up", 128), ("right", 127), ("down", 126),
-                        ("up-left", 122), ("up-right", 124)]:
-        drawing = arrow_table[index]
-        rect = drawing["rect"]
-        directional_arrows[name] = [[op, *(round(value * rect.height / rect.width, 4) if i % 2 == 0 else value
-                                            for i, value in enumerate(points))]
-                                    for op, *points in extract(drawing, rect.tl, 1 / rect.height)]
-
     markers = {}
     for name, drawings, indices, colors in [
         ("wide", shield, [184, 185], ["white", "black"]),
@@ -117,10 +98,27 @@ def main():
                     for color, i in zip(colors, indices)],
         }
 
+    assemblies = {}
+    for name, drawings, indices, frame in [
+        ("trans1", shield, [*range(92, 119)], 105),
+        ("trans16", shield, [*range(122, 149)], 134),
+        ("oval", regional_markers, [63, 64, 65, 66], 61),
+        ("shield", shield, [154, 155, 156, 157], 153),
+    ]:
+        rect = drawings[frame]["rect"]
+        art = []
+        for index in indices:
+            drawing = drawings[index]
+            color = "white" if drawing["fill"] == (1, 1, 1) else "black" if drawing["fill"] == (0, 0, 0) else "green"
+            path = extract(drawing, rect.tl, 1 / rect.height)
+            art.append([color, [[op, *(round(n * rect.height / rect.width, 4) if i % 2 == 0 else n
+                                         for i, n in enumerate(points))] for op, *points in path]])
+        assemblies[name] = art
+
     output = Path(__file__).resolve().parents[1] / "src" / "manual.json"
-    output.write_text(json.dumps({"dest": dest, "small": small, "routes": routes, "arrows": arrows,
+    output.write_text(json.dumps({"dest": dest, "small": small, "routes": routes,
                                   "deerfoot": deerfoot_paths, "markers": markers,
-                                  "directionalArrows": directional_arrows},
+                                  "assemblies": assemblies},
                                  separators=(",", ":")) + "\n")
 
 

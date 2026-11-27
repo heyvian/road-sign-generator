@@ -49,9 +49,11 @@ function widthHeight(points) {
 }
 
 export function findPanel(image) {
-  const scale = Math.min(1, 680 / Math.max(image.naturalWidth, image.naturalHeight));
-  const w = Math.round(image.naturalWidth * scale);
-  const h = Math.round(image.naturalHeight * scale);
+  const imageWidth = image.naturalWidth || image.width;
+  const imageHeight = image.naturalHeight || image.height;
+  const scale = Math.min(1, 680 / Math.max(imageWidth, imageHeight));
+  const w = Math.max(1, Math.round(imageWidth * scale));
+  const h = Math.max(1, Math.round(imageHeight * scale));
   const surface = canvas(w, h);
   const context = surface.getContext('2d', { willReadFrequently: true });
   context.drawImage(image, 0, 0, w, h);
@@ -89,7 +91,42 @@ export function findPanel(image) {
   const fallback = { automatic: false, corners: [[0.08, 0.2], [0.92, 0.2], [0.92, 0.8], [0.08, 0.8]] };
   const candidates = components.sort((a, b) => b.area - a.area).slice(0, 12)
     .map(({ area, boundary }) => panelCandidate(area, boundary, w, h)).filter(Boolean).slice(0, 5);
-  return candidates.length ? { automatic: true, corners: candidates[0], candidates } : { ...fallback, candidates: [] };
+  const assembly = clusterCandidate(candidates, w / h);
+  if (assembly) candidates.unshift(assembly);
+  return candidates.length ? { automatic: true, corners: candidates[0], candidates, assembly: Boolean(assembly) }
+    : { ...fallback, candidates: [] };
+}
+
+function clusterCandidate(candidates, aspect) {
+  const stacks = candidates.map((corners) => {
+    const top = (corners[0][1] + corners[1][1]) / 2;
+    const bottom = (corners[2][1] + corners[3][1]) / 2;
+    const center = corners.reduce((sum, [x]) => sum + x / 4, 0);
+    const width = ((corners[1][0] - corners[0][0]) + (corners[2][0] - corners[3][0])) / 2;
+    return { corners, top, bottom, center, width };
+  }).sort((a, b) => b.center - a.center);
+  const overlaps = (a, b) => Math.abs(a.center - b.center) < a.width * .22
+    && Math.abs(a.width - b.width) < a.width * .24
+    && Math.abs(a.bottom - b.top) < (b.bottom - b.top) * .23;
+  for (const upper of stacks) {
+    const middle = stacks.find((item) => item.top > upper.top && overlaps(upper, item));
+    if (!middle) continue;
+    const lower = stacks.find((item) => item.top > middle.top && overlaps(middle, item));
+    if (!lower) continue;
+    const [, topRight] = upper.corners;
+    const [, , bottomRight, bottomLeft] = lower.corners;
+    const [topLeft] = upper.corners;
+    if (upper.bottom - upper.top < (middle.bottom - middle.top) * 1.38) continue;
+    const extend = (left, right) => left.map((value, i) => 2 * value - right[i]);
+    const farTop = extend(topLeft, topRight);
+    const farBottom = extend(bottomLeft, bottomRight);
+    const upperEdge = (top, bottom) => top.map((v, i) => v + (v - bottom[i]) * .13);
+    const result = [upperEdge(farTop, farBottom), upperEdge(topRight, bottomRight), bottomRight, farBottom];
+    const [width, height] = widthHeight(result.map(([x,y]) => [x * aspect,y]));
+    if (width / height >= .58 && width / height <= .92
+      && result.every(([x,y]) => x >= 0 && x <= 1 && y >= 0 && y <= 1)) return result;
+  }
+  return null;
 }
 
 function panelCandidate(area, boundary, w, h) {
@@ -142,6 +179,39 @@ function panelCandidate(area, boundary, w, h) {
   });
   if (area > w * h * .30 && corners.filter(([x, y]) => x < .012 || x > .988 || y < .012 || y > .988).length >= 3) return null;
   return corners.every((point, i) => cross(corners[(i + 3) % 4], point, corners[(i + 1) % 4]) > 0) ? corners : null;
+}
+
+function refineSelection(image, selection) {
+  function envelope(points) {
+    const x = points.map(([x]) => x), y = points.map(([, y]) => y);
+    return { left: Math.min(...x), top: Math.min(...y), right: Math.max(...x), bottom: Math.max(...y) };
+  }
+  const region = envelope(selection);
+  const width = region.right - region.left, height = region.bottom - region.top;
+  if (!width || !height) return selection;
+  const left = Math.max(0, region.left - width * .065);
+  const right = Math.min(1, region.right + width * .065);
+  const top = Math.max(0, region.top - height * .065);
+  const bottom = Math.min(1, region.bottom + height * .065);
+  const sourceWidth = (right - left) * image.naturalWidth;
+  const sourceHeight = (bottom - top) * image.naturalHeight;
+  const scale = Math.min(1, 950 / Math.max(sourceWidth, sourceHeight));
+  const crop = canvas(Math.max(1, Math.round(sourceWidth * scale)), Math.max(1, Math.round(sourceHeight * scale)));
+  crop.getContext('2d').drawImage(image, left * image.naturalWidth, top * image.naturalHeight,
+    sourceWidth, sourceHeight, 0, 0, crop.width, crop.height);
+
+  let best = selection, bestScore = .61;
+  for (const candidate of findPanel(crop).candidates) {
+    const fitted = candidate.map(([x,y]) => [left + x * (right - left), top + y * (bottom - top)]);
+    const box = envelope(fitted);
+    if (box.right - box.left < width * .68 || box.bottom - box.top < height * .68) continue;
+    const intersection = Math.max(0, Math.min(region.right, box.right) - Math.max(region.left, box.left))
+      * Math.max(0, Math.min(region.bottom, box.bottom) - Math.max(region.top, box.top));
+    const union = width * height + (box.right - box.left) * (box.bottom - box.top) - intersection;
+    const score = intersection / union;
+    if (score > bestScore) { best = fitted; bestScore = score; }
+  }
+  return best;
 }
 
 function solve(rows) {
@@ -325,7 +395,8 @@ const layout = {
 
 export async function analyzePhoto(image, corners, selection, progress) {
   progress('Correcting perspective…');
-  const rectified = rectify(image, corners);
+  const fittedCorners = refineSelection(image, corners);
+  const rectified = rectify(image, fittedCorners);
   const { output, aspect } = rectified;
   const { createWorker, OEM, PSM } = await import('tesseract.js');
   progress('Loading local OCR…');
@@ -344,15 +415,19 @@ export async function analyzePhoto(image, corners, selection, progress) {
   ]).finally(() => clearTimeout(startupTimeout));
   try {
     const read = async (source, rectangle, kind, segmentationMode = PSM.SINGLE_LINE, layout = false) => {
-      const route = kind === 'route' || kind === 'light-route';
+      const route = kind === 'route' || kind === 'light-route' || kind === 'number';
       await worker.setParameters({ tessedit_pageseg_mode: segmentationMode, tessedit_char_whitelist: route ? '0123456789' : '' });
-      const ink = kind.startsWith('adaptive-') ? kind : kind === 'route' || kind === 'dark' ? darkInk : kind === 'exit'
+      const ink = kind === 'number' ? 'adaptive-dark' : kind.startsWith('adaptive-') ? kind : kind === 'route' || kind === 'dark' ? darkInk : kind === 'exit'
         ? (r, g, b) => Math.min(r, g, b) > 165 && !green(r, g, b) : whiteInk;
       const { data: result } = await worker.recognize(crop(source, rectangle, ink), {}, { text: true, blocks: layout });
       return { text: clean(result.text), confidence: result.confidence, blocks: result.blocks };
     };
     let template = selection;
-    if (selection === 'auto' || selection === 'adaptive') {
+    if (selection === 'auto' || selection === 'adaptive' || selection === 'assembly') {
+      const assembly = selection === 'adaptive' ? null : await routeAssembly(output, aspect, read, PSM);
+      if (selection === 'assembly' && !assembly) throw new Error('Align the four corners around both columns, including the arrow plaques.');
+      if (assembly) return { template: 'adaptive', values: { ...assembly, legend: [], arrows: [], shields: [] },
+        confidences: {}, aspect, rectified: output.toDataURL('image/jpeg', .9) };
       const outline = inspectPanel(output);
       const inset = [.033, .055, .967, .945];
       const probe = await read(output, inset, outline.background === 'white' ? 'dark' : 'probe', PSM.SPARSE_TEXT, true);
@@ -414,7 +489,7 @@ export async function analyzePhoto(image, corners, selection, progress) {
               || row.y < shield.y || row.y + row.height > shield.y + shield.height);
           }
         }
-        return { template: 'adaptive', values: { legend, ...outline, ...symbols }, confidences: {}, aspect,
+        return { template: 'adaptive', values: { legend: distanceColumns(legend), ...outline, ...symbols }, confidences: {}, aspect,
           rectified: output.toDataURL('image/jpeg', 0.9) };
       }
     }
@@ -433,7 +508,7 @@ export async function analyzePhoto(image, corners, selection, progress) {
       const arrow = diagramArrow(output);
       result.arrow = arrow.value;
       confidences.arrow = arrow.confidence;
-      const above = rectify(image, corners, true);
+      const above = rectify(image, fittedCorners, true);
       result.exit = '';
       for (const side of ['right', 'left']) {
         const bounds = exitTabBox(above, side);
@@ -462,6 +537,47 @@ export async function analyzePhoto(image, corners, selection, progress) {
   } finally {
     await worker.terminate();
   }
+}
+
+async function routeAssembly(source, aspect, read, psm) {
+  if (aspect < .58 || aspect > .92) return null;
+  const { width, height } = source;
+  const context = source.getContext('2d');
+  const pixels = context.getImageData(0, 0, width, height).data;
+  const regions = [[0, .5], [.5, 1]];
+  const columns = [];
+  for (const [left, right] of regions) {
+    let count = 0, greens = 0;
+    for (let y = Math.floor(height * .55); y < height * .72; y += 3) {
+      for (let x = Math.floor(width * (left + .04)); x < width * (right - .04); x += 3) {
+        const i = (y * width + x) * 4;
+        if (green(pixels[i], pixels[i + 1], pixels[i + 2])) greens++;
+        count++;
+      }
+    }
+    const greenPanel = greens / count > .40;
+    const ink = greenPanel ? 'adaptive-light' : 'adaptive-dark';
+    const readDirection = (bounds) => read(source, bounds, ink, psm.SINGLE_LINE);
+    const matchDirection = (text) => text.toUpperCase().match(/\b(NORTH|SOUTH|EAST|WEST|NORD|SUD|EST|OUEST)\b/)?.[0];
+    const direction = matchDirection((await readDirection([left + .025, .515, right - .025, .743])).text) ||
+      matchDirection((await readDirection([left + .04, .55, right - .04, .72])).text);
+    if (!direction) return null;
+
+    const x = Math.round(width * (left + .012)), y = Math.round(height * .752);
+    const w = Math.round(width * (right - left - .024)), h = Math.round(height * .232);
+    const arrowCrop = canvas(w, h);
+    const arrowContext = arrowCrop.getContext('2d');
+    arrowContext.drawImage(source, x, y, w, h, 0, 0, w, h);
+    const { arrows } = positionedSymbols(arrowCrop, greenPanel ? 'green' : 'white', [], .58);
+    const arrow = arrows.sort((a, b) => b.width * b.height - a.width * a.height)[0]?.direction || 'none';
+    const range = greenPanel ? [left + .19, .18, right - .16, .34] : [left + .10, .21, right - .095, .425];
+    const number = (await read(source, range, 'number', psm.SINGLE_WORD)).text.replace(/\D/g, '');
+    const route = greenPanel && ['1','16'].includes(number) ? number
+      : greenPanel ? '' : number.length <= 3 ? number : '';
+    columns.push({ green: greenPanel, direction, arrow, route });
+  }
+  if (!columns.some((column) => column.green) || columns.every((column) => column.arrow === 'none')) return null;
+  return { columns, background: 'white', borderRatio: 0 };
 }
 
 function inspectPanel(source) {
@@ -501,6 +617,52 @@ function inspectPanel(source) {
   return { background, borderRatio: thickness.length >= 4 ? Math.min(.026, thickness[Math.floor(thickness.length / 2)]) : 0 };
 }
 
+function distanceColumns(legend) {
+  const lines = [];
+  for (const word of legend) {
+    const line = lines.find((parts) => {
+      const first = parts[0];
+      const overlap = Math.min(first.y + first.height, word.y + word.height) - Math.max(first.y, word.y);
+      return overlap >= .55 * Math.min(first.height, word.height);
+    });
+    if (line) line.push(word);
+    else lines.push([word]);
+  }
+
+  function combine(parts, label) {
+    const x = parts[0].x;
+    const y = Math.min(...parts.map((part) => part.y));
+    return {
+      text: parts.map((part) => part.text).join(' '),
+      x, y, label,
+      width: Math.max(...parts.map((part) => part.x + part.width)) - x,
+      height: Math.max(...parts.map((part) => part.y + part.height)) - y,
+      confidence: Math.min(...parts.map((part) => part.confidence)),
+    };
+  }
+
+  const pairs = lines.map((line, index) => {
+    const parts = line.sort((a, b) => a.x - b.x);
+    const last = parts.at(-1);
+    const distance = /^\d+(?:[.,]\d+)?\s*(?:km|m)$/i.test(last.text) ? [last]
+      : /^(?:km|m)$/i.test(last.text) && /^\d+(?:[.,]\d+)?$/.test(parts.at(-2)?.text) ? parts.slice(-2) : [];
+    const names = distance.length ? parts.slice(0, -distance.length) : [];
+    if (!names.length || distance[0].x < .55 || names[0].x > .35
+      || distance[0].x - (names.at(-1).x + names.at(-1).width) < .027) return null;
+    return [combine(names, `Destination ${index + 1}`), combine(distance, `Distance ${index + 1}`)];
+  });
+  if (pairs.length < 2 || pairs.some((pair) => !pair)) return legend;
+  const destinationLeft = pairs.map(([name]) => name.x).sort((a, b) => a - b);
+  const distanceRight = pairs.map(([, distance]) => distance.x + distance.width).sort((a, b) => a - b);
+  const spread = (values) => values.at(-1) - values[0];
+  if (spread(destinationLeft) > .055 || spread(distanceRight) > .055) return legend;
+  const left = destinationLeft[Math.floor(pairs.length / 2)];
+  const right = distanceRight[Math.floor(pairs.length / 2)];
+  return pairs.flatMap(([name, distance]) => [
+    { ...name, x: left }, { ...distance, x: right - distance.width },
+  ]);
+}
+
 function positionedLegend(blocks, source, inset) {
   const { width, height } = source;
   const left = Math.round(inset[0] * width) - OCR_PADDING;
@@ -536,7 +698,7 @@ function positionedLegend(blocks, source, inset) {
   })).filter((row) => !(row.height < .019 && (row.x < .035 || row.x + row.width > .965)));
 }
 
-function positionedSymbols(source, background, legend) {
+function positionedSymbols(source, background, legend, arrowThreshold = .7) {
   const { width, height } = source;
   const context = source.getContext('2d');
   const rgba = context.getImageData(0, 0, width, height).data;
@@ -585,7 +747,7 @@ function positionedSymbols(source, background, legend) {
       }
     }
     const w = right - left + 1, h = bottom - top + 1;
-    if (Math.min(w, h) < 9 || Math.max(w, h) < height * .055 || w > width * .45 || h > height * .55) continue;
+    if (Math.min(w, h) < 9 || Math.max(w, h) < height * .055 || w > width * (arrowThreshold < .7 ? .94 : .45) || h > height * (arrowThreshold < .7 ? .92 : .55)) continue;
     const x = left / width, y = top / height, spanX = w / width, spanY = h / height;
     const reference = new Uint8Array(w * h);
     for (let i = 0; i < end; i++) {
@@ -600,7 +762,7 @@ function positionedSymbols(source, background, legend) {
     const overlapsText = legend.some((row) => x + spanX * .55 > row.x && x + spanX * .45 < row.x + row.width
       && y + spanY * .55 > row.y && y + spanY * .45 < row.y + row.height
       && !(Math.abs(row.x - x) <= spanX * .25 && /^[-–<>^TtIilv](?: |$)/.test(row.text)));
-    let best = .7;
+    let best = arrowThreshold;
     let direction;
     for (const [candidate, points] of templates) {
       let overlap = 0, union = 0;

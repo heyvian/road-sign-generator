@@ -1,6 +1,5 @@
 import earcut from 'earcut';
 import { zipSync, strToU8 } from 'fflate';
-import opentype from 'opentype.js';
 import fontUrl from '@fontsource/barlow-semi-condensed/files/barlow-semi-condensed-latin-600-normal.woff?url';
 import catalogue from './catalogue.json';
 import manual from './manual.json';
@@ -27,7 +26,7 @@ export const templates = {
   diagram: {
     code: 'IF-6', title: 'Freeway diagrammatic', description: 'Split arrow + overhead exit tab',
     defaults: { destination: 'Deerfoot Trail', secondary: 'Bow Bottom Trail', tertiary: 'Anderson Road',
-      route: '2', direction: 'SOUTH', distance: '0.5', unit: 'km', exit: '243', arrow: 'split' },
+      route: '2', direction: 'SOUTH', distance: '0.5', unit: 'km', exit: '243', exitSide: 'right', arrow: 'split' },
   },
 };
 
@@ -41,13 +40,14 @@ export const materials = {
 const rounded = (value) => Number(value.toFixed(4));
 let font;
 export async function loadFont() {
-  const response = await fetch(fontUrl);
+  const [{ default: opentype }, response] = await Promise.all([import('opentype.js'), fetch(fontUrl)]);
   if (!response.ok) throw new Error('The lettering font could not be loaded.');
   font = opentype.parse(await response.arrayBuffer());
 }
 
 export function defaultsFor(template) {
-  return { template, size: 'standard', thickness: 3, panelWidth: '', panelHeight: '', ...templates[template].defaults };
+  return { template, size: 'standard', marker: 'auto', thickness: 3, panelWidth: '', panelHeight: '',
+    ...templates[template].defaults };
 }
 
 function transform(commands, scale = 1, tx = 0, ty = 0) {
@@ -69,8 +69,8 @@ function bounds(paths) {
 }
 
 function textPath(value, capHeight, baseline, tracking = 0.1, series = 'dest') {
-  if (!font || !String(value).trim()) return [];
-  const size = capHeight / ((font.tables.os2.sCapHeight || font.charToGlyph('H').getBoundingBox().y2) / font.unitsPerEm);
+  if (!String(value).trim()) return [];
+  const size = font && capHeight / ((font.tables.os2.sCapHeight || font.charToGlyph('H').getBoundingBox().y2) / font.unitsPerEm);
   let offset = 0;
   const paths = [];
   for (const char of String(value).normalize('NFC')) {
@@ -84,6 +84,7 @@ function textPath(value, capHeight, baseline, tracking = 0.1, series = 'dest') {
       offset += (sample.width + tracking) * capHeight;
       continue;
     }
+    if (!font) continue;
     const glyph = font.charToGlyph(char);
     const commands = [];
     const left = glyph.getBoundingBox().x1 * size / font.unitsPerEm;
@@ -119,6 +120,29 @@ function roundedRectangle(x, y, width, height, radius) {
   ];
 }
 
+function routeMarker(state, height, numeralCap) {
+  if (!state.route || state.marker === 'none') return { width: 0, art: [] };
+  const route = state.route;
+  const special = { '1': 'trans1', '3': 'crowsnest', '16': 'trans16' }[route];
+  const type = state.marker === 'oval' || (state.marker === 'auto' && Number(route) >= 500) ? 'oval'
+    : (state.marker === 'auto' && special) || (route.length >= 3 ? 'wide' : 'shield');
+  const model = manual.markers[type] || { ratio: 1, art: [['white', catalogue.shield[0]], ['black', catalogue.shield[1]]] };
+  const width = model.ratio * height;
+  const art = model.art.map(([material, path]) => ({ material, path: transform(path, height) }));
+  if (['trans1', 'trans16', 'crowsnest'].includes(type)) return { width, art };
+  if (route === '36' && type === 'shield') {
+    art.push(...catalogue.shield.slice(2).map((path) => ({ material: 'black', path: transform(path, height) })));
+  } else {
+    const oval = type === 'oval';
+    const paths = center(textPath(route, numeralCap, 0, 0.1, 'routes'));
+    const [left, right] = bounds(paths);
+    const fit = Math.min(1, width * 0.76 / (right - left || 1));
+    art.push(...paths.map((path) => ({ material: 'black',
+      path: transform(path, fit, width / 2, height * (oval ? 0.74 : 0.655)) })));
+  }
+  return { width, art };
+}
+
 function diagramSign(state) {
   const panelHeight = Number(state.panelHeight) || 2000;
   const requested = Number(state.panelWidth);
@@ -134,12 +158,14 @@ function diagramSign(state) {
   const panels = [[0, tabHeight, width, panelHeight]];
   const add = (parts, material = 'white') => parts.forEach((path) => paths.push({ path, material }));
   const board = (x, y, w, h, r, b) => {
-    add([roundedRectangle(x, y, w, h, 0)], 'green');
+    paths.push({ material: 'green', path: roundedRectangle(x, y, w, h, 0), depth: 0 });
     add([[...roundedRectangle(x, y, w, h, r),
       ...roundedRectangle(x + b, y + b, w - b * 2, h - b * 2, Math.max(0, r - b))]]);
   };
   const label = (value, x, y, cap, tracking, available, material, series = 'dest') => {
-    const letters = center(textPath(value, cap * scale, 0, tracking, series));
+    const letters = value === 'Deerfoot Trail' && series === 'dest'
+      ? center(manual.deerfoot.map((path) => transform(path, cap * scale)))
+      : center(textPath(value, cap * scale, 0, tracking, series));
     const [left, right] = bounds(letters);
     const fit = Math.min(1, available * rowRatio / (right - left || 1));
     add(letters.map((path) => transform(path, fit, x * rowRatio, y)), material);
@@ -148,25 +174,25 @@ function diagramSign(state) {
   board(0, tabHeight, width, panelHeight, radius, border);
   if (tabHeight) {
     const tabWidth = width * 0.175;
-    panels.push([width - tabWidth, 0, tabWidth, tabHeight]);
-    board(width - tabWidth, 0, tabWidth, tabHeight, 1 * scale, 2 * scale);
-    label('EXIT', 735, 29 * scale, 15, 0.08, 53, 'white', 'small');
-    label(state.exit, 818, 35 * scale, 30, 0.06, 76, 'white', 'small');
+    const x = state.exitSide === 'left' ? 0 : width - tabWidth;
+    const textOffset = x / rowRatio;
+    panels.push([x, 0, tabWidth, tabHeight]);
+    board(x, 0, tabWidth, tabHeight, 1 * scale, 2 * scale);
+    label('EXIT', textOffset + 32, 29 * scale, 15, 0.08, 53, 'white', 'small');
+    label(state.exit, textOffset + 109, 35 * scale, 30, 0.06, 76, 'white', 'small');
   }
   const y = (value) => tabHeight + value * scale;
   const s = Math.min(79 * scale, 98 * rowRatio);
-  if (state.route) {
-    const x = 82 * rowRatio - s / 2;
-    add([transform(catalogue.shield[0], s, x, y(26))]);
-    add([transform(catalogue.shield[1], s, x, y(26))], 'black');
-    label(state.route, 82, y(79), Math.min(34, s / scale * 0.45), 0.08, 72, 'black', 'routes');
+  const marker = routeMarker(state, s, s * 0.44);
+  for (const { path, material } of marker.art) {
+    add([transform(path, 1, 82 * rowRatio - marker.width / 2, y(26))], material);
   }
   label(state.direction, 215, y(83), 24, 0.24, 155, 'white', 'small');
   const fitted = [
-    label(state.destination, 194, y(154), 37, 0.20, 335),
-    label(state.secondary, 670, y(96), 32, 0.15, 337),
-    label(state.tertiary, 670, y(156), 32, 0.19, 337),
-    label(state.distance ? `${state.distance} ${state.unit}` : '', 432, y(242), 37, 0.16, 350, 'white', 'small'),
+    label(state.destination, 194, y(154), 30, 0.20, 313),
+    label(state.secondary, 670, y(96), 25, 0.15, 306),
+    label(state.tertiary, 670, y(156), 25, 0.19, 285),
+    label(state.distance ? `${state.distance} ${state.unit}` : '', 432, y(242), 30, 0.16, 350, 'white', 'small'),
   ].some(Boolean);
   const arrowPosition = ([op, ...values]) => [op, ...values.map((value, index) => index % 2
     ? y(value) : 431 * rowRatio + (value - 431) * Math.min(scale, rowRatio))];
@@ -235,9 +261,10 @@ export function makeSign(state) {
       : center(fallback(value, cap, size.rows[index], 0.23)));
   }
 
-  if (size.shield && state.route) {
+  const marker = size.shield ? routeMarker(state, size.shield, small) : { width: 0, art: [] };
+  if (marker.width) {
     const s = size.shield;
-    let shift = -s / 2;
+    let shift = -marker.width / 2;
     let directionPaths = [];
     if (state.template === 'a2' && state.direction) {
       const directionY = size.top + s * 0.656;
@@ -246,17 +273,13 @@ export function makeSign(state) {
         : center(fallback(state.direction, small, directionY, 0.16, 'small'));
       const [lo, hi] = bounds(directionPaths);
       const gap = Math.round(s * 0.43);
-      shift = -(s + gap + hi - lo) / 2;
-      add(directionPaths.map((path) => transform(path, 1, shift + s + gap - lo)));
+      shift = -(marker.width + gap + hi - lo) / 2;
+      add(directionPaths.map((path) => transform(path, 1, shift + marker.width + gap - lo)));
     }
-    add([transform(catalogue.shield[0], s, shift, size.top)]);
-    add([transform(catalogue.shield[1], s, shift, size.top)], 'black');
-    if (state.route === '36') {
-      add(catalogue.shield.slice(2).map((path) => transform(path, s, shift, size.top)), 'black');
-    } else {
-      const paths = center(fallback(state.route, small, size.top + s * 0.655, 0.1, 'routes'));
-      add(paths.map((path) => transform(path, 1, shift + s / 2)), 'black');
+    for (const { path, material } of marker.art) {
+      add([transform(path, 1, shift, size.top)], material);
     }
+    if (state.route !== '36') approximate = true;
   } else if (state.template === 'a2' && state.direction) {
     add(center(fallback(state.direction, small, size.top + size.shield * 0.656, 0.16, 'small')));
   }
@@ -287,7 +310,7 @@ export function makeSign(state) {
   const width = Math.max(minimum, requested || referenceWidth);
   const { height } = size;
   const paths = [
-    { material: 'green', path: roundedRectangle(0, 0, width, height, 0) },
+    { material: 'green', path: roundedRectangle(0, 0, width, height, 0), depth: 0 },
     { material: 'white', path: [...roundedRectangle(0, 0, width, height, radius),
       ...roundedRectangle(border, border, width - border * 2, height - border * 2, radius - border)] },
     ...graphics.map(({ material, path }) => ({ material, path: transform(path, 1, width / 2) })),
@@ -310,7 +333,8 @@ export function svgBody(sign, outline = false) {
 
 export function svgFile(sign, outline = false) {
   const dims = `${sign.width} ${sign.height}`;
-  return `<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" width="${sign.width}mm" height="${sign.height}mm" viewBox="0 0 ${dims}"><title>Alberta IA-101 advance junction sign</title>${svgBody(sign, outline)}</svg>\n`;
+  const title = sign.photoDerived ? 'Alberta IF-6 freeway diagrammatic sign' : 'Alberta IA-101 advance junction sign';
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" width="${sign.width}mm" height="${sign.height}mm" viewBox="0 0 ${dims}"><title>${title}</title>${svgBody(sign, outline)}</svg>\n`;
 }
 
 function flatten(path) {
@@ -355,7 +379,7 @@ function contains(ring, [x, y]) {
 }
 
 export function objFiles(sign, basename) {
-  const obj = ['# IA-101 sign. Units: metres. X right, Y up, Z front.', `mtllib ${basename}.mtl`];
+  const obj = [`# Alberta ${sign.photoDerived ? 'IF-6' : 'IA-101'} sign. Units: metres. X right, Y up, Z front.`, `mtllib ${basename}.mtl`];
   let nextIndex = 1;
   function vertices(points, z) {
     const offset = nextIndex;
@@ -399,11 +423,10 @@ export function objFiles(sign, basename) {
       obj.push(`f ${front + i} ${front + j} ${back + j} ${back + i}`);
     }
   }
-  sign.paths.forEach(({ material, path }, index) => {
+  sign.paths.forEach(({ material, path, depth }, index) => {
     obj.push(`g ${material}_${index}`, `usemtl ${materials[material].name}`);
-    // Offset overlapping physical face films by 0.05 mm to prevent z-fighting.
-    const z = material === 'green' && path.length === 5 && sign.photoDerived && index > 3 ? 0.2
-      : material === 'green' ? 0 : material === 'black' ? 0.15 : 0.1;
+    // Separate the design layers by fractions of a millimetre to prevent z-fighting.
+    const z = depth ?? 0.02 + index * 0.002;
     surface(path, z);
   });
 

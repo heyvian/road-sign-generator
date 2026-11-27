@@ -1,0 +1,489 @@
+import '@fontsource-variable/manrope';
+import '@fontsource/ibm-plex-mono/400.css';
+import '@fontsource/ibm-plex-mono/500.css';
+import './style.css';
+import { defaultsFor, loadFont, makeSign, objZip, svgBody, svgFile, templates } from './sign.js';
+
+const icons = {
+  logo: '<rect x="4.9" y="4.9" width="14.2" height="14.2" rx="2.6" transform="rotate(45 12 12)"/><path d="M9 15V9h6m0 0-6 6m6-6v4"/>',
+  book: '<path d="M4 19V5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0 0 4h13M8 7h7m-7 4h7"/>',
+  grid: '<rect x="3.5" y="3.5" width="6" height="6" rx="1"/><rect x="14.5" y="3.5" width="6" height="6" rx="1"/><rect x="3.5" y="14.5" width="6" height="6" rx="1"/><rect x="14.5" y="14.5" width="6" height="6" rx="1"/>',
+  camera: '<path d="M4 6h4l2-3h4l2 3h4a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2Z"/><circle cx="12" cy="13" r="4"/>',
+  check: '<path d="m5 12 4 4 10-10"/>',
+  layers: '<path d="m12 3 9 5-9 5-9-5 9-5Zm-9 9 9 5 9-5M3 16l9 5 9-5"/>',
+  chevron: '<path d="m6 9 6 6 6-6"/>',
+  right: '<path d="m9 6 6 6-6 6"/>',
+  external: '<path d="M13 5h6v6m0-6-9 9m7-1v6H5V7h6"/>',
+  ruler: '<path d="m3 16 13-13 5 5L8 21 3 16Zm5-5 2 2m1-5 2 2m1-5 2 2"/>',
+  reset: '<path d="M4 11a8 8 0 1 1 2 6m-2-6V5m0 6h6"/>',
+  minus: '<path d="M5 12h14"/>',
+  plus: '<path d="M5 12h14m-7-7v14"/>',
+  fit: '<path d="M8 4H4v4m12-4h4v4M4 16v4h4m12-4v4h-4"/>',
+  download: '<path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/>',
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/>',
+  upload: '<path d="M12 16V4m-5 5 5-5 5 5M4 16v4h16v-4"/>',
+  image: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8" cy="8" r="1.5"/><path d="m3 17 5-5 3 3 4-5 6 7"/>',
+  close: '<path d="m6 6 12 12M18 6 6 18"/>',
+  file: '<path d="M6 3h8l4 4v14H6zM14 3v5h4m-9 4h6m-6 4h6"/>',
+  scan: '<path d="M4 8V4h4m8 0h4v4M4 16v4h4m12-4v4h-4M3 12h18"/>',
+  box: '<path d="m12 2 9 5v10l-9 5-9-5V7l9-5Zm0 10 9-5m-9 5L3 7m9 5v10"/>',
+};
+
+function icon(name, size = 18) {
+  return `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">${icons[name]}</svg>`;
+}
+
+const app = document.querySelector('#app');
+const format = (n) => new Intl.NumberFormat('en-CA', { maximumFractionDigits: 1 }).format(n);
+const escape = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const sessions = { design: defaultsFor('a1'), photo: defaultsFor('diagram') };
+const photo = { image: null, corners: [], status: '', type: 'auto', result: null, busy: false, view: 'source', token: 0 };
+let mode = 'design';
+let drawing = 'color';
+let zoom = 1;
+let showGrid = true;
+let showDimensions = true;
+let currentSign;
+let noticeTimer;
+
+const state = () => sessions[mode];
+const isDiagram = () => state().template === 'diagram';
+
+function thumbnail(key) {
+  const sign = makeSign(defaultsFor(key));
+  return `<svg aria-hidden="true" viewBox="0 0 ${sign.width} ${sign.height}" preserveAspectRatio="xMidYMid meet">${svgBody(sign)}</svg>`;
+}
+
+function templateList() {
+  return `<section class="sidebar panel templates-panel" aria-labelledby="templates-title">
+    <div class="panel-heading"><div class="heading-icon">${icon('grid', 16)}</div><div><h2 id="templates-title">Templates</h2><p>Choose a sign layout</p></div></div>
+    <div class="template-list">
+      ${Object.entries(templates).map(([key, template]) => `<button class="template-card ${state().template === key ? 'selected' : ''}" data-template="${key}" aria-pressed="${state().template === key}">
+        <span class="template-thumb">${thumbnail(key)}</span>
+        <span class="template-text"><span class="code">${key === 'diagram' ? 'IF-6 · PHOTO STUDY' : 'IA-101 / ' + template.code}</span><strong>${template.title}</strong></span>
+        ${state().template === key ? `<span class="template-check">${icon('check', 12)}</span>` : ''}
+      </button>`).join('')}
+    </div>
+    <div class="source-card">
+      <div class="source-icon">${icon('book', 17)}</div><div><strong>Alberta sign standards</strong><p>Traffic Sign Catalogue &<br>Guide and Information Manual</p><button class="text-button" data-action="references">View sources ${icon('external', 13)}</button></div>
+    </div>
+  </section>`;
+}
+
+function photoPanel() {
+  const types = options([['auto', 'Auto-detect layout'], ...Object.entries(templates).map(([key,t]) => [key, (key === 'diagram' ? 'IF-6' : 'IA-101 ' + t.code) + ' · ' + t.title])], photo.type);
+  return `<section class="sidebar panel photo-panel" aria-labelledby="photo-title">
+    <div class="panel-heading"><div class="heading-icon">${icon('camera', 17)}</div><div><h2 id="photo-title">Source photo</h2><p>Upload a guide sign image</p></div></div>
+    <div class="photo-side">
+      <label class="drop-target" id="drop-area" for="photo-file" tabindex="0">
+        <span class="upload-icon">${icon(photo.image ? 'image' : 'upload', 22)}</span>
+        <strong>${photo.image ? escape(photo.name) : 'Choose a photo'}</strong>
+        <span>${photo.image ? 'Click to replace' : 'or drop an image here'}</span>
+        <span class="mono media-spec">JPG, PNG, WEBP · 30 MB</span>
+      </label>
+      <input class="visually-hidden" id="photo-file" type="file" accept="image/jpeg,image/png,image/webp,image/avif,image/heic">
+      <label class="field">Template match<span class="select"><select id="photo-type">${types}</select>${icon('chevron', 14)}</span></label>
+      <button class="plain-button full" data-action="example">${icon('image', 16)} Load Exit 243 example</button>
+      <p class="side-note">The Exit 243 example opens the editable reconstruction based on the Deerfoot Trail photo.</p>
+    </div>
+    <div class="photo-steps"><strong>How to reconstruct</strong><ol><li>Upload the original photo.</li><li>Align four handles to the main panel.</li><li>Analyze and review the extracted fields.</li></ol></div>
+  </section>`;
+}
+
+function options(items, current) {
+  return items.map(([id, label]) => `<option value="${escape(id)}"${id === current ? ' selected' : ''}>${escape(label)}</option>`).join('');
+}
+
+function textField(label, name, props = '') {
+  return `<label class="field">${label}<input data-field="${name}" type="text" value="${escape(state()[name])}" ${props}></label>`;
+}
+
+function selectField(label, name, items) {
+  return `<label class="field">${label}<span class="select"><select data-field="${name}">${options(items, state()[name] ?? '')}</select>${icon('chevron', 14)}</span></label>`;
+}
+
+function numberField(label, name, placeholder, min, max, step = 1) {
+  return `<label class="field">${label}<span class="with-unit"><input data-field="${name}" type="number" aria-label="${label}" min="${min}" max="${max}" step="${step}" placeholder="${placeholder}" value="${escape(state()[name])}"><span aria-hidden="true">mm</span></span></label>`;
+}
+
+function configPanel() {
+  const key = state().template;
+  const diagram = isDiagram();
+  const hasRoute = key !== 'a3';
+  const hasDirection = key === 'a2' || diagram;
+  const directions = [['', 'None'], ...['NORTH', 'SOUTH', 'EAST', 'WEST', 'NORD', 'SUD', 'EST', 'OUEST'].map((s) => [s, s[0] + s.slice(1).toLowerCase()])];
+  return `<aside class="panel settings" aria-labelledby="settings-title">
+    <div class="panel-heading settings-heading"><div class="heading-icon">${icon('layers', 17)}</div><div><h2 id="settings-title">Sign settings</h2><p>Configure your sign face</p></div><button class="icon-button reset-button" data-action="reset" title="Reset sign settings" aria-label="Reset sign settings">${icon('reset', 17)}</button></div>
+    <div class="settings-content">
+      <div class="section-label">Panel</div>
+      ${diagram ? `<div class="field-row">${numberField('Panel width', 'panelWidth', 'Auto', 1000, 18000)}${numberField('Panel height', 'panelHeight', '2000', 400, 5000)}</div>`
+        : `${selectField('Roadway size', 'size', [['standard', 'Divided highway / interchange'], ['compact', 'All other roadways']])}${numberField('Panel width', 'panelWidth', 'Auto', 300, 18000)}`}
+      <div class="settings-divider"></div>
+      <div class="section-label">Sign legend</div>
+      ${hasRoute ? `<div class="field-row">
+          ${textField('Highway number', 'route', 'list="highways" inputmode="numeric" maxlength="3" placeholder="No shield"')}
+          ${selectField('Route marker', 'marker', [['auto','Auto'],['shield','Shield · IB-2'],['oval','Oval · IB-100'],['none','None']])}
+        </div>
+        ${hasDirection ? selectField('Direction', 'direction', directions) : ''}
+        <datalist id="highways">${[1,2,3,4,5,7,8,9,11,13,16,21,22,28,36,40,41,43,63,216,201,592].map((n) => `<option value="${n}"></option>`).join('')}</datalist>` : ''}
+      ${textField(diagram ? 'Left destination' : 'Destination', 'destination', 'maxlength="46" autocomplete="off"')}
+      ${key === 'a1' ? textField('Second destination', 'secondary', 'maxlength="46" autocomplete="off"') : ''}
+      ${diagram ? `${textField('Right destination', 'secondary', 'maxlength="46" autocomplete="off"')}${textField('Additional right line', 'tertiary', 'maxlength="46" autocomplete="off"')}` : ''}
+      <div class="field-row distance-row">${textField('Distance', 'distance', 'inputmode="decimal" maxlength="7"')}${selectField('Units', 'unit', [['km', 'km'], ['m', 'm']])}</div>
+      ${diagram ? `<div class="field-row">${textField('Exit number', 'exit', 'maxlength="4"')}${selectField('Exit tab side', 'exitSide', [['right','Right'],['left','Left']])}</div>
+      ${selectField('Arrow', 'arrow', [
+        ['split', 'Photo split'],
+        ['official-split', 'IX-20 symmetric'],
+        ['official-right', 'IX-20 right fork'],
+        ['straight', 'Straight'],
+        ['none', 'None'],
+      ])}` : ''}
+      <details class="advanced"><summary>3D panel thickness ${icon('chevron',14)}</summary>${numberField('Backing depth', 'thickness', '3', 0.1, 150, 0.1)}</details>
+    </div>
+    <div class="settings-footer"><button class="primary full" data-action="exports">${icon('download',17)} Export sign ${icon('chevron',14)}</button></div>
+  </aside>`;
+}
+
+function stageMarkup() {
+  return `<section class="panel workspace-panel" aria-labelledby="preview-title">
+    <div class="toolbar">
+      <div class="preview-title"><span id="preview-title">Sign preview</span><span class="live-dot" title="Live preview"></span></div>
+      <div class="preview-controls">
+        ${mode === 'photo' && (photo.image || photo.result) ?
+          `<div class="segmented photo-switch" aria-label="Photo view">
+            ${photo.image ? `<button data-action="source" aria-pressed="${photo.view === 'source'}">Source</button>` : ''}
+            ${photo.result?.rectified ? `<button data-action="rectified" aria-pressed="${photo.view === 'rectified'}">Rectified</button>` : ''}
+            <button data-action="reconstruction" aria-pressed="${photo.view === 'reconstruction'}">Rebuild</button></div>`
+          : `<div class="segmented" aria-label="Preview appearance"><button data-action="color" aria-pressed="${drawing === 'color'}">Color</button><button data-action="outline" aria-pressed="${drawing === 'outline'}">Linework</button></div>
+        <button class="icon-button grid-button ${showGrid ? 'on' : ''}" data-action="grid" aria-pressed="${showGrid}" title="Toggle canvas grid" aria-label="Toggle canvas grid">${icon('grid', 16)}</button>`}
+      </div>
+    </div>
+    <div class="work-area ${showGrid ? 'with-grid' : ''}" id="work-area">
+      <div id="artboard"></div>
+    </div>
+    <div class="art-controls">
+      <button class="plain-button dimension-toggle" aria-pressed="${showDimensions}" data-action="dimensions">${icon('ruler', 16)} Dimensions</button>
+      <div class="zoom-controls">
+        <button class="icon-button" data-action="zoom-out" aria-label="Zoom out">${icon('minus', 15)}</button>
+        <span id="zoom-value" class="mono">${Math.round(zoom * 100)}%</span>
+        <button class="icon-button" data-action="zoom-in" aria-label="Zoom in">${icon('plus', 15)}</button>
+        <span class="control-rule"></span>
+        <button class="icon-button" data-action="fit" aria-label="Fit to canvas" title="Fit to canvas">${icon('fit', 16)}</button>
+      </div>
+    </div>
+    <div class="specs" id="specs"></div>
+    <div class="preview-note" id="preview-note"></div>
+  </section>`;
+}
+
+function render() {
+  app.innerHTML = `<header class="site-header">
+    <a class="brand" href="./" aria-label="Sign Studio home"><span class="brand-icon">${icon('logo', 25)}</span><span>Sign Studio<span class="brand-country">ALBERTA</span></span></a>
+    <button class="reference-button" data-action="references">${icon('book', 16)} <span>Reference library</span> ${icon('external', 14)}</button>
+  </header>
+  <main class="container">
+    <div class="intro">
+      <div><h1>Road sign generator</h1><p>Build orthographic Alberta guide signs from a template or a photo.</p></div>
+      <div class="source-tag"><span class="badge-dot"></span> ALBERTA · GUIDE SIGNS</div>
+    </div>
+    <nav class="modes" aria-label="Generator mode">
+      <button data-mode="design" aria-current="${mode === 'design' ? 'page' : 'false'}">${icon('grid', 17)} Design mode</button>
+      <button data-mode="photo" aria-current="${mode === 'photo' ? 'page' : 'false'}">${icon('camera', 17)} Photo reconstruction</button>
+    </nav>
+    <div class="workbench">
+      ${mode === 'design' ? templateList() : photoPanel()}
+      ${stageMarkup()}
+      ${configPanel()}
+    </div>
+    <footer class="site-footer"><span>Alberta Sign Studio</span><span>Orthographic geometry · SVG / OBJ + MTL</span></footer>
+  </main>
+  <dialog id="dialog"></dialog><div id="toast" role="status"></div>`;
+  updateSign();
+}
+
+function dimensions(sign) {
+  const panelY = sign.height - sign.panelHeight;
+  return `<div class="sign-dims" aria-hidden="true">
+    <div class="measure measure-x"><span>${format(sign.width)} mm</span></div>
+    <div class="measure measure-y" style="top:${panelY / sign.height * 100}%;height:${sign.panelHeight / sign.height * 100}%"><span>${format(sign.panelHeight)} mm</span></div>
+  </div>`;
+}
+
+function renderArt(sign) {
+  const area = document.querySelector('#artboard');
+  const workArea = document.querySelector('#work-area');
+  if (mode === 'photo' && photo.view === 'source' && photo.image) {
+    const points = photo.corners.map(([x, y]) => `${x * 1000},${y * 1000}`).join(' ');
+    area.innerHTML = `<div class="photo-stage">
+      <div class="photo-frame" id="photo-frame">
+        <img src="${escape(photo.image.src)}" alt="Source photo for reconstruction" draggable="false">
+        <svg class="corner-outline" viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-hidden="true"><polygon points="${points}" vector-effect="non-scaling-stroke"/></svg>
+        ${photo.corners.map(([x, y], index) => `<button class="corner" data-corner="${index}" style="left:${x * 100}%;top:${y * 100}%;" aria-label="Move ${['top left','top right','bottom right','bottom left'][index]} corner">${index + 1}</button>`).join('')}
+      </div>
+      <button class="primary analyze-button" data-action="analyze" ${photo.busy ? 'disabled' : ''}>${icon('scan',17)} ${photo.busy ? 'Analyzing…' : 'Analyze photo'}</button>
+    </div>`;
+  } else if (mode === 'photo' && photo.view === 'rectified' && photo.result?.rectified) {
+    area.innerHTML = `<div class="photo-stage rectified"><img src="${photo.result.rectified}" alt="Perspective-corrected main sign panel"></div>`;
+  } else if (mode === 'photo' && !photo.result && !photo.image) {
+    area.innerHTML = `<div class="empty-stage"><div>${icon('scan',30)}</div><h3>Reconstruct a sign from a photo</h3><p>Upload a photo to align the sign, read its legend and rebuild an orthographic vector.</p><button class="plain-button" data-action="example">${icon('image',16)} Load Exit 243 example</button></div>`;
+  } else {
+    const scale = Math.min(Math.max(50, workArea.clientWidth - 110) / sign.width,
+      Math.max(50, workArea.clientHeight - 95) / sign.height) * zoom;
+    area.innerHTML = `<div class="sign-art ${drawing === 'outline' ? 'outline-art' : ''}" style="width:${sign.width * scale}px;height:${sign.height * scale}px">
+      <svg role="img" aria-label="${escape(state().destination || 'Road sign')}" viewBox="0 0 ${sign.width} ${sign.height}" xmlns="http://www.w3.org/2000/svg">${svgBody(sign, drawing === 'outline')}</svg>
+      ${showDimensions ? dimensions(sign) : ''}
+    </div>`;
+  }
+}
+
+function updateSign() {
+  currentSign = makeSign(state());
+  renderArt(currentSign);
+  const { width, panelHeight, border, radius, approximate, photoDerived, widened, fitted } = currentSign;
+  const metrics = [
+    ['PANEL WIDTH', width], ['PANEL HEIGHT', panelHeight],
+    ['BORDER', border], ['CORNER RADIUS', radius],
+  ];
+  document.querySelector('#specs').innerHTML = metrics.map(([label, size]) =>
+    `<div class="spec"><span>${label}</span><strong>${format(size)} <small>mm</small></strong></div>`).join('');
+  const art = mode !== 'photo' || photo.view === 'reconstruction' || !photo.image;
+  const note = mode === 'photo' && photo.status ? photo.status
+    : widened ? 'Panel width increased to fit the artwork and preserve side clearance.'
+    : fitted ? 'Long lettering was reduced to fit the photo-derived layout.'
+    : photoDerived ? 'IF-6 photo study · panel size and spacing are estimated.'
+    : approximate ? 'Custom lettering uses PDF-derived glyphs where available. Spacing is approximate.'
+    : 'IA-101 catalogue geometry · dimensions in millimetres.';
+  document.querySelector('#preview-note').innerHTML = `<span>${icon('info',14)} <span>${escape(note)}</span></span>
+    ${art && mode === 'photo' && photo.result ? `<div class="segmented" aria-label="Rebuild appearance"><button data-action="color" aria-pressed="${drawing === 'color'}">Color</button><button data-action="outline" aria-pressed="${drawing === 'outline'}">Linework</button></div>` : ''}`;
+  document.querySelector('#zoom-value').textContent = `${Math.round(zoom * 100)}%`;
+}
+
+function dialog(title, body) {
+  const element = document.querySelector('#dialog');
+  element.innerHTML = `<div class="dialog-heading"><h2>${title}</h2><button class="icon-button" data-action="close-dialog" aria-label="Close">${icon('close',20)}</button></div>${body}`;
+  element.showModal();
+}
+
+function referenceDialog() {
+  dialog('Reference library', `<p class="dialog-intro">Government of Alberta drawings and guidance used in the studio.</p>
+    <a class="dialog-option" href="${import.meta.env.BASE_URL}ia-101.pdf" target="_blank" rel="noopener"><span>${icon('file',20)}</span><div><strong>IA-101 Advance Junction Sign</strong><small>Traffic Sign Catalogue · January 2026</small></div>${icon('external',16)}</a>
+    <a class="dialog-option" href="${import.meta.env.BASE_URL}alberta-guide-excerpts.pdf" target="_blank" rel="noopener"><span>${icon('file',20)}</span><div><strong>Highway Guide and Information Sign Manual</strong><small>September 2026 · selected lettering, arrow, shield and IF-6 pages</small></div>${icon('external',16)}</a>
+    <a class="dialog-option" href="https://open.alberta.ca/publications/highway-guide-and-information-sign-manual" target="_blank" rel="noopener"><span>${icon('book',20)}</span><div><strong>Complete manual on Alberta Open Government</strong></div>${icon('external',16)}</a>`);
+}
+
+function exportsDialog() {
+  if (mode === 'photo' && !photo.result) {
+    toast('Analyze a photo or load the Exit 243 example before exporting.');
+    return;
+  }
+  dialog('Export sign', `<p class="dialog-intro">${format(currentSign.width)} × ${format(currentSign.panelHeight)} mm main panel</p>
+    <button class="dialog-option" data-action="export-svg"><span>${icon('file',20)}</span><div><strong>Color SVG</strong><small>Editable, filled vector paths in millimetres</small></div>${icon('download',16)}</button>
+    <button class="dialog-option" data-action="export-linework"><span>${icon('layers',20)}</span><div><strong>Linework SVG</strong><small>Orthographic outlines with no fills</small></div>${icon('download',16)}</button>
+    <button class="dialog-option" data-action="export-obj"><span>${icon('box',20)}</span><div><strong>OBJ + MTL</strong><small>ZIP containing metre-scale mesh and material files</small></div>${icon('download',16)}</button>`);
+}
+
+function download(content, name, type) {
+  const url = URL.createObjectURL(new Blob([content], { type }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = name;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 3000);
+  document.querySelector('#dialog').close();
+  toast('Export downloaded.');
+}
+
+function toast(message) {
+  const el = document.querySelector('#toast');
+  el.textContent = message;
+  el.classList.add('visible');
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => el.classList.remove('visible'), 4000);
+}
+
+async function loadPhoto(file) {
+  if (photo.busy) return;
+  const token = ++photo.token;
+  try {
+    const engine = await import('./photo.js');
+    const image = await engine.readPhoto(file);
+    if (token !== photo.token) return URL.revokeObjectURL(image.src);
+    if (photo.image) URL.revokeObjectURL(photo.image.src);
+    const target = engine.findPanel(image);
+    Object.assign(photo, { image, corners: target.corners, name: file.name, result: null, view: 'source',
+      status: target.automatic ? 'Panel detected. Align the four handles to its outer edges before analyzing.'
+        : 'Drag the four handles to the corners of the main sign. Keep any exit tab outside the outline.' });
+    if (mode === 'photo') render();
+  } catch (error) {
+    if (token === photo.token && mode === 'photo') toast(error.message);
+  }
+}
+
+async function analyze() {
+  if (!photo.image || photo.busy) return;
+  photo.busy = true;
+  updateSign();
+  try {
+    const engine = await import('./photo.js');
+    photo.result = await engine.analyzePhoto(photo.image, photo.corners, photo.type, (status) => {
+      photo.status = status;
+      if (mode === 'photo') updateSign();
+    });
+    const { template, values, confidences, aspect } = photo.result;
+    const base = defaultsFor(template);
+    const height = template === 'diagram' ? 2000 : templates[template].standard.height;
+    sessions.photo = { ...base, ...values, panelWidth: String(Math.round(height * aspect / 10) * 10) };
+    const review = Object.keys(confidences).filter((key) => !values[key] || confidences[key] < 72).map((key) =>
+      ({ route: 'highway number', secondary: 'right/second destination', tertiary: 'additional right line', exit: 'exit number' })[key] || key);
+    photo.status = review.length
+      ? `Review OCR: ${review.join(', ')}. Width is estimated from the photo.`
+      : 'Review the recognized legend and estimated width before exporting.';
+    photo.view = 'reconstruction';
+    zoom = 1;
+  } catch (error) {
+    photo.status = typeof error === 'string' ? error : error.message || 'Photo analysis failed.';
+  } finally {
+    photo.busy = false;
+    if (mode === 'photo') render();
+  }
+}
+
+function loadExample() {
+  if (photo.busy) return;
+  photo.token++;
+  if (photo.image) URL.revokeObjectURL(photo.image.src);
+  Object.assign(photo, { image: null, result: {}, view: 'reconstruction',
+    status: 'Exit 243 · recreated from the reference photo. The panel scale is estimated.' });
+  sessions.photo = defaultsFor('diagram');
+  zoom = 1;
+  render();
+}
+
+app.addEventListener('click', (event) => {
+  const button = event.target.closest('[data-mode], [data-template], [data-action]');
+  if (!button) return;
+  if (button.dataset.mode) {
+    mode = button.dataset.mode;
+    zoom = 1;
+    render();
+    return;
+  }
+  if (button.dataset.template) {
+    if (button.dataset.template !== state().template) { sessions[mode] = defaultsFor(button.dataset.template); zoom = 1; render(); }
+    return;
+  }
+  const action = button.dataset.action;
+  if (action === 'references') return referenceDialog();
+  if (action === 'exports') return exportsDialog();
+  if (action === 'close-dialog') return document.querySelector('#dialog').close();
+  if (action === 'analyze') return analyze();
+  if (action === 'example') return loadExample();
+  if (action.startsWith('export-')) {
+    const suffix = state().template === 'diagram' ? 'IF-6' : `IA-101-${templates[state().template].code}`;
+    const name = `alberta-${suffix}`;
+    if (action === 'export-obj') return download(objZip(currentSign, name), name + '.zip', 'application/zip');
+    const outline = action === 'export-linework';
+    return download(svgFile(currentSign, outline), name + (outline ? '-linework.svg' : '.svg'), 'image/svg+xml');
+  }
+  if (action === 'zoom-in' || action === 'zoom-out' || action === 'fit') {
+    zoom = action === 'fit' ? 1 : Math.max(0.5, Math.min(2.5, zoom + (action === 'zoom-in' ? 0.15 : -0.15)));
+    return updateSign();
+  }
+  if (action === 'color' || action === 'outline') drawing = action;
+  if (action === 'grid') showGrid = !showGrid;
+  if (action === 'dimensions') showDimensions = !showDimensions;
+  if (action === 'reset') {
+    sessions[mode] = defaultsFor(state().template);
+    if (mode === 'photo' && photo.result?.template) photo.status = 'Template defaults restored.';
+  }
+  if (action === 'source' || action === 'rectified' || action === 'reconstruction') photo.view = action;
+  render();
+});
+
+app.addEventListener('change', (event) => {
+  const input = event.target;
+  if (input.id === 'photo-file') {
+    if (input.files[0]) loadPhoto(input.files[0]);
+  }
+  if (input.id === 'photo-type') photo.type = input.value;
+  if (input.matches('[data-field][type=number]') && input.value && !input.validity.valid) {
+    const bounded = Math.min(Number(input.max), Math.max(Number(input.min), Number(input.value)));
+    input.value = String(input.step === '1' ? Math.round(bounded) : Math.round(bounded * 10) / 10);
+    state()[input.dataset.field] = input.value;
+    updateSign();
+  }
+});
+
+app.addEventListener('input', (event) => {
+  const input = event.target;
+  const field = input.dataset.field;
+  if (!field) return;
+  if (input.type === 'number' && input.value && !input.validity.valid) return;
+  if (field === 'route') input.value = input.value.replace(/\D/g, '').slice(0, 3);
+  if (field === 'exit') input.value = input.value.toUpperCase().replace(/[^0-9A-Z]/g, '').slice(0, 4);
+  if (field === 'distance') input.value = input.value.replace(/,/g,'.').replace(/[^\d.]/g,'').replace(/(\..*)\./g, '$1');
+  state()[field] = input.value;
+  updateSign();
+});
+
+app.addEventListener('dragover', (event) => {
+  const target = event.target.closest('#drop-area');
+  if (!target) return;
+  event.preventDefault();
+  target.classList.add('drag-over');
+});
+app.addEventListener('dragleave', (event) => event.target.closest('#drop-area')?.classList.remove('drag-over'));
+app.addEventListener('drop', (event) => {
+  const target = event.target.closest('#drop-area');
+  if (!target) return;
+  event.preventDefault();
+  target.classList.remove('drag-over');
+  if (event.dataTransfer.files[0]) loadPhoto(event.dataTransfer.files[0]);
+});
+
+function moveCorner(frame, index, x, y) {
+  photo.corners[index] = [Math.max(0, Math.min(1, x)), Math.max(0, Math.min(1, y))];
+  const [a, b] = photo.corners[index];
+  const button = frame.querySelector(`[data-corner="${index}"]`);
+  button.style.left = a * 100 + '%';
+  button.style.top = b * 100 + '%';
+  frame.querySelector('polygon').setAttribute('points', photo.corners.map(([x, y]) => `${x * 1000},${y * 1000}`).join(' '));
+}
+
+app.addEventListener('pointerdown', (event) => {
+  const button = event.target.closest('[data-corner]');
+  if (!button || photo.busy) return;
+  button.setPointerCapture(event.pointerId);
+});
+app.addEventListener('pointermove', (event) => {
+  const button = event.target.closest('[data-corner]');
+  if (!button?.hasPointerCapture(event.pointerId) || photo.busy) return;
+  const frame = button.closest('#photo-frame');
+  const rect = frame.getBoundingClientRect();
+  moveCorner(frame, Number(button.dataset.corner), (event.clientX - rect.left) / rect.width, (event.clientY - rect.top) / rect.height);
+});
+app.addEventListener('keydown', (event) => {
+  if (event.target.id === 'drop-area' && ['Enter', ' '].includes(event.key)) {
+    event.preventDefault();
+    document.querySelector('#photo-file').click();
+  }
+  const button = event.target.closest('[data-corner]');
+  const offsets = { ArrowUp: [0,-1], ArrowDown: [0,1], ArrowLeft: [-1,0], ArrowRight: [1,0] };
+  if (!button || !offsets[event.key] || photo.busy) return;
+  event.preventDefault();
+  const index = Number(button.dataset.corner);
+  const [x, y] = photo.corners[index];
+  const [dx, dy] = offsets[event.key];
+  const step = event.shiftKey ? 0.02 : 0.004;
+  moveCorner(button.closest('#photo-frame'), index, x + dx * step, y + dy * step);
+});
+window.addEventListener('resize', () => { if (currentSign) renderArt(currentSign); });
+render();
+loadFont().then(() => {
+  updateSign();
+  document.querySelectorAll('[data-template]').forEach((button) => {
+    button.querySelector('.template-thumb').innerHTML = thumbnail(button.dataset.template);
+  });
+}).catch((err) => toast(err.message));

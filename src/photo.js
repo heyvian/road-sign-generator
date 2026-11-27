@@ -1,6 +1,5 @@
 import workerUrl from 'tesseract.js/dist/worker.min.js?url';
 import coreUrl from 'tesseract.js-core/tesseract-core-lstm.wasm.js?url';
-import languageUrl from '@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz?url';
 
 function canvas(width, height) {
   const surface = document.createElement('canvas');
@@ -111,11 +110,24 @@ export function findPanel(image) {
     const next = ordered[(index + 1) % 4];
     const dx = next[0] - point[0], dy = next[1] - point[1], length = Math.hypot(dx, dy);
     const x = dx / length, y = dy / length;
-    const distances = boundary.map(([a, b]) => [(a - point[0]) * x + (b - point[1]) * y, (a - point[0]) * -y + (b - point[1]) * x])
-      .filter(([along, perpendicular]) => along > length * 0.13 && along < length * 0.87 && Math.abs(perpendicular) < Math.max(4, length * 0.025))
-      .map(([, perpendicular]) => perpendicular).sort((a, b) => a - b);
-    const shift = (distances[Math.floor(distances.length * 0.35)] || 0) - 1;
-    return { a: -y, b: x, c: -y * point[0] + x * point[1] + shift };
+    const band = Math.max(8, Math.min(width, height) * 0.17);
+    const bins = Array.from({ length: 16 }, () => []);
+    for (const [a, b] of boundary) {
+      const along = ((a - point[0]) * x + (b - point[1]) * y) / length;
+      const normal = (a - point[0]) * -y + (b - point[1]) * x;
+      if (along >= 0.13 && along < 0.87 && Math.abs(normal) < band) bins[Math.floor(along * bins.length)].push(normal);
+    }
+    const samples = bins.flatMap((values, i) => {
+      if (!values.length) return [];
+      values.sort((a, b) => a - b);
+      return [[(i + 0.5) * length / bins.length, values[Math.floor(values.length / 5)]]];
+    });
+    const median = (values) => values.sort((a, b) => a - b)[Math.floor(values.length / 2)] || 0;
+    const slope = samples.length < 5 ? 0 : median(samples.flatMap(([t, n], i) =>
+      samples.slice(i + 3).map(([t2, n2]) => (n2 - n) / (t2 - t))));
+    const shift = median(samples.map(([t, n]) => n - slope * t)) - 1;
+    const a = -y - slope * x, b = x - slope * y;
+    return { a, b, c: a * point[0] + b * point[1] + shift };
   });
   const clamp = (n) => Math.max(0, Math.min(1, n));
   const corners = lines.map((line, index) => {
@@ -146,8 +158,9 @@ function solve(rows) {
 }
 
 export function rectify(image, corners, includeTab = false) {
-  const w = Math.min(2100, image.naturalWidth);
-  const h = Math.round(image.naturalHeight * w / image.naturalWidth);
+  const scale = Math.min(1, 2100 / Math.max(image.naturalWidth, image.naturalHeight));
+  const w = Math.max(1, Math.round(image.naturalWidth * scale));
+  const h = Math.max(1, Math.round(image.naturalHeight * scale));
   const points = corners.map(([x, y]) => [x * w, y * h]);
   const [estimatedW, estimatedH] = widthHeight(points);
   if (estimatedW < 28 || estimatedH < 18 || points.some((p, i) =>
@@ -219,14 +232,71 @@ const whiteInk = (r, g, b) => Math.min(r, g, b) > 120 && g - r < 46 && g - b < 6
 const darkInk = (r, g, b) => Math.max(r, g, b) < 105 && Math.max(r, g, b) - Math.min(r, g, b) < 52;
 const clean = (value) => value.replace(/[^\p{L}\p{N} .&'’/\-]/gu, ' ').replace(/\s+/g, ' ').trim();
 
+function exitTabBox(rectified, side) {
+  const { output, extra } = rectified;
+  const w = output.width;
+  const h = Math.floor(extra * 0.91);
+  const pixels = output.getContext('2d').getImageData(0, 0, w, h).data;
+  const columns = new Uint32Array(w);
+  const rows = new Uint32Array(h);
+  const left = side === 'left' ? 0 : Math.floor(w * 0.73);
+  const right = side === 'left' ? Math.floor(w * 0.27) : w;
+  for (let y = 0; y < h; y++) {
+    for (let x = left; x < right; x++) {
+      const pixel = (x + y * w) * 4;
+      if (green(pixels[pixel], pixels[pixel + 1], pixels[pixel + 2])) {
+        columns[x]++;
+        rows[y]++;
+      }
+    }
+  }
+  const occupies = (counts, min) => Array.from(counts.keys()).filter((i) => counts[i] > min);
+  const usedRows = occupies(rows, w * 0.045);
+  const usedColumns = occupies(columns, h * 0.15);
+  if (usedRows.length < h * 0.2 || usedColumns.length < w * 0.06) return null;
+  return [(usedColumns[0] + 2) / w, (usedRows[0] + 1) / output.height,
+    (usedColumns.at(-1) - 2) / w, (usedRows.at(-1) - 2) / output.height];
+}
+
+function diagramArrow(source) {
+  const w = source.width, h = source.height;
+  const x = Math.round(w * 0.42), y = Math.round(h * 0.065);
+  const width = Math.round(w * 0.16), height = Math.round(h * 0.67);
+  const data = source.getContext('2d').getImageData(x, y, width, height).data;
+  let first = height, last = 0, left = width, right = 0;
+  for (let row = 0; row < height; row++) {
+    let count = 0;
+    for (let col = 1; col < width - 1; col++) {
+      const i = (col + row * width) * 4;
+      if (!whiteInk(data[i], data[i + 1], data[i + 2])) continue;
+      left = Math.min(left, col);
+      right = Math.max(right, col);
+      count++;
+    }
+    if (count > width * 0.04) { first = Math.min(first, row); last = row; }
+  }
+  if (last - first < height * 0.32 || right - left < width * 0.1) return { value: 'none', confidence: 0 };
+  const wings = [0, 0];
+  for (let row = first; row < first + (last - first) * 0.25; row++) {
+    for (let col = 1; col < width - 1; col++) {
+      const i = (col + row * width) * 4;
+      if (whiteInk(data[i], data[i + 1], data[i + 2])) wings[Number(col >= width / 2)]++;
+    }
+  }
+  if (Math.min(...wings) > Math.max(...wings) * 0.32) {
+    return { value: (right - left) / (last - first) > 0.96 ? 'official-split' : 'split', confidence: 80 };
+  }
+  return { value: right - left > width * 0.4 ? 'official-right' : 'straight', confidence: 66 };
+}
+
 const layout = {
   a1: { destination: [.08,.36,.92,.55], secondary: [.08,.55,.92,.715],
     distance: [.07,.75,.93,.943], route: [.425,.165,.575,.265] },
   a2: { destination: [.08,.42,.92,.677], distance: [.07,.73,.93,.935],
     direction: [.40,.145,.93,.345], route: [.212,.163,.355,.297] },
   a3: { destination: [.055,.15,.945,.46], distance: [.05,.575,.95,.84] },
-  diagram: { destination: [.027,.385,.425,.585], secondary: [.585,.195,.97,.39],
-    tertiary: [.585,.398,.97,.625], route: [.067,.15,.126,.299],
+  diagram: { destination: [.019,.385,.441,.585], secondary: [.582,.195,.985,.39],
+    tertiary: [.582,.398,.986,.625], route: [.062,.141,.132,.308],
     direction: [.166,.166,.405,.345], distance: [.387,.73,.62,.928] },
 };
 
@@ -235,18 +305,27 @@ export async function analyzePhoto(image, corners, selection, progress) {
   const rectified = rectify(image, corners);
   const { output, aspect } = rectified;
   const { createWorker, OEM, PSM } = await import('tesseract.js');
-  const response = await fetch(languageUrl);
-  if (!response.ok) throw new Error('The local OCR language model could not be loaded.');
-  const data = new Uint8Array(await response.arrayBuffer());
   progress('Loading local OCR…');
-  const worker = await createWorker([{ code: 'eng', data }], OEM.LSTM_ONLY, {
-    workerPath: workerUrl, corePath: coreUrl, workerBlobURL: false,
+  const langPath = new URL('ocr/', document.baseURI).href;
+  let startupTimeout;
+  let failStartup;
+  const startup = new Promise((_, reject) => {
+    failStartup = () => reject(new Error('The OCR engine could not start. Reload the page and try again.'));
+    startupTimeout = setTimeout(failStartup, 20000);
   });
+  const worker = await Promise.race([
+    createWorker('eng', OEM.LSTM_ONLY, {
+      workerPath: workerUrl, corePath: coreUrl, langPath, workerBlobURL: false, errorHandler: failStartup,
+    }),
+    startup,
+  ]).finally(() => clearTimeout(startupTimeout));
   try {
     const read = async (source, rectangle, kind, segmentationMode = PSM.SINGLE_LINE) => {
       const route = kind === 'route';
       await worker.setParameters({ tessedit_pageseg_mode: segmentationMode, tessedit_char_whitelist: route ? '0123456789' : '' });
-      const { data: result } = await worker.recognize(crop(source, rectangle, route ? darkInk : whiteInk));
+      const ink = route ? darkInk : kind === 'exit'
+        ? (r, g, b) => Math.min(r, g, b) > 165 && !green(r, g, b) : whiteInk;
+      const { data: result } = await worker.recognize(crop(source, rectangle, ink));
       return { text: clean(result.text), confidence: result.confidence };
     };
     let template = selection;
@@ -270,11 +349,22 @@ export async function analyzePhoto(image, corners, selection, progress) {
       confidences[field] = recognized.confidence;
     }
     if (template === 'diagram') {
+      const arrow = diagramArrow(output);
+      result.arrow = arrow.value;
+      confidences.arrow = arrow.confidence;
       const above = rectify(image, corners, true);
-      const top = above.extra / above.output.height;
-      const exit = await read(above.output, [.817, top * 0.15, .998, top * 0.985], 'exit');
-      result.exit = exit.text.match(/(?:EXIT\s*)?(\d{1,3}[A-Z]?)\b/i)?.[1] || '';
-      confidences.exit = result.exit ? exit.confidence : 0;
+      result.exit = '';
+      for (const side of ['right', 'left']) {
+        const bounds = exitTabBox(above, side);
+        if (!bounds) continue;
+        const exit = await read(above.output, bounds, 'exit');
+        result.exit = exit.text.match(/(?:EXIT\s*)?(\d{1,3}[A-Z]?)\b/i)?.[1] || '';
+        confidences.exit = result.exit ? exit.confidence : 0;
+        if (result.exit) {
+          result.exitSide = side;
+          break;
+        }
+      }
     }
     if ('route' in result) result.route = result.route.replace(/\D/g, '').slice(0, 3);
     if ('direction' in result) {

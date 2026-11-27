@@ -205,6 +205,8 @@ dialog { width: min(440px, calc(100vw - 32px)); border: 1px solid var(--line); b
 dialog::backdrop { background: #14291e70; }
 .dialog-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 5px; }
 .dialog-heading h2 { font-size: 20px; letter-spacing: -.055em; }
+.font-picker { margin: 12px 0 6px; }
+.font-picker input { height: auto; padding: 7px; }
 .dialog-intro { color: var(--muted); font-size: 12px; margin-bottom: 12px; }
 .dialog-option { width: 100%; display: grid; grid-template-columns: 36px 1fr auto; gap: 9px; align-items: center; padding: 8px; text-align: left; background: #fff; border: 1px solid var(--line); border-radius: 7px; color: var(--ink); margin: 6px 0; }
 .dialog-option:hover { border-color: #a9c1ad; background: #f4f8f2; }

@@ -40,6 +40,35 @@ export const materials = {
 
 const rounded = (value) => Number(value.toFixed(4));
 let font;
+const clearviewFonts = new Map();
+export const clearviewSeries = {
+  dest: '5-W',
+  distanceDest: '5-W-R',
+  small: '4-W',
+  routes: '3-B',
+};
+
+export function installedClearview() {
+  return [...clearviewFonts.keys()].map((key) => clearviewSeries[key]);
+}
+
+export async function importClearview(file) {
+  if (file.size > 5 * 1024 * 1024) throw new Error('Choose a font file under 5 MB.');
+  const { default: opentype } = await import('opentype.js');
+  let face;
+  try {
+    face = opentype.parse(await file.arrayBuffer());
+  } catch {
+    throw new Error('Choose a ClearviewHwy OTF, TTF, or WOFF file.');
+  }
+  const names = ['fullName', 'postScriptName', 'fontFamily'].map((name) => face.getEnglishName(name) || '');
+  const variant = names.map((name) => name.match(/Clearview\s*Hwy[®\s_-]*([345])[-_\s]*([WB])(?:[-_\s]*(R))?$/i))
+    .find(Boolean);
+  const series = variant && variant.slice(1).filter(Boolean).join('-').toUpperCase();
+  const key = Object.keys(clearviewSeries).find((key) => clearviewSeries[key] === series);
+  if (!key) throw new Error('This file must identify itself as ClearviewHwy 5-W, 5-W-R, 4-W, or 3-B.');
+  clearviewFonts.set(key, face);
+}
 export async function loadFont() {
   const [{ default: opentype }, response] = await Promise.all([import('opentype.js'), fetch(fontUrl)]);
   if (!response.ok) throw new Error('The lettering font could not be loaded.');
@@ -69,17 +98,38 @@ function bounds(paths) {
   return Number.isFinite(x0) ? [x0, x1] : [0, 0];
 }
 
-function textPath(value, capHeight, baseline, tracking = 0.1, series = 'dest') {
-  if (!String(value).trim()) return [];
-  const size = font && capHeight / ((font.tables.os2.sCapHeight || font.charToGlyph('H').getBoundingBox().y2) / font.unitsPerEm);
+function fontCommands(path) {
+  return path.commands.map(({ type, x, y, x1, y1, x2, y2 }) => {
+    if (type === 'C') return [type, x1, y1, x2, y2, x, y];
+    if (type === 'Q') return [type, x1, y1, x, y];
+    if (type === 'Z') return [type];
+    return [type, x, y];
+  });
+}
+
+function fontSize(face, capHeight) {
+  const cap = face.tables.os2?.sCapHeight || face.charToGlyph('H').getBoundingBox().y2;
+  return capHeight * face.unitsPerEm / cap;
+}
+
+function textPath(value, capHeight, baseline, tracking = 0.1, series = 'dest', useClearview = true) {
+  const text = String(value ?? '').normalize('NFC');
+  if (!text.trim()) return [];
+  const clearview = useClearview && clearviewFonts.get(series);
+  if (clearview && [...text].every((char) => char === ' ' || clearview.charToGlyphIndex(char) > 0)) {
+    return [fontCommands(clearview.getPath(text, 0, baseline, fontSize(clearview, capHeight), { kerning: true }))];
+  }
+  const size = font && fontSize(font, capHeight);
+  const glyphs = manual[series === 'distanceDest' ? 'dest' : series];
+  if (series === 'distanceDest') tracking *= .8;
   let offset = 0;
   const paths = [];
-  for (const char of String(value).normalize('NFC')) {
+  for (const char of text) {
     if (char === ' ') {
       offset += capHeight * 0.6;
       continue;
     }
-    const sample = manual[series][char];
+    const sample = glyphs[char];
     if (sample) {
       paths.push(transform(sample.path, capHeight, offset, baseline));
       offset += (sample.width + tracking) * capHeight;
@@ -87,15 +137,8 @@ function textPath(value, capHeight, baseline, tracking = 0.1, series = 'dest') {
     }
     if (!font) continue;
     const glyph = font.charToGlyph(char);
-    const commands = [];
     const left = glyph.getBoundingBox().x1 * size / font.unitsPerEm;
-    for (const command of glyph.getPath(offset - left, baseline, size).commands) {
-      const { type, x, y, x1, y1, x2, y2 } = command;
-      if (type === 'C') commands.push([type, x1, y1, x2, y2, x, y]);
-      else if (type === 'Q') commands.push([type, x1, y1, x, y]);
-      else if (type === 'Z') commands.push([type]);
-      else commands.push([type, x, y]);
-    }
+    const commands = fontCommands(glyph.getPath(offset - left, baseline, size));
     if (commands.length) paths.push(commands);
     offset += (glyph.getBoundingBox().x2 - glyph.getBoundingBox().x1) * size / font.unitsPerEm + tracking * capHeight;
   }
@@ -259,7 +302,7 @@ function drawRouteAssembly(state, width, height, thickness) {
       return [y, h];
     }
     function label(value, base, cap, centerX, maximum, series) {
-      const outlines = center(textPath(value, cap, 0, .11, series));
+      const outlines = center(textPath(value, cap, 0, .11, series, column.green || series === 'routes'));
       const [lo, hi] = bounds(outlines);
       const fit = Math.min(1, maximum / (hi - lo || 1));
       paths.push(...outlines.map((path) => ({ material: ink, path: transform(path, fit, centerX, base) })));
@@ -298,7 +341,10 @@ function adaptiveSign(state) {
     ...roundedRectangle(border, border, width - border * 2, height - border * 2, Math.max(0, radius - border)),
   ] });
   for (const row of state.legend || []) {
-    const letters = textPath(row.text, 100, 0, .16, /^\d+(?:[.,]\d+)?\s*(?:km|m)?$/i.test(row.text) ? 'small' : 'dest');
+    const distance = row.label?.startsWith('Distance') || /^\d+(?:[.,]\d+)?\s*(?:km|m)$/i.test(row.text);
+    const cardinal = /^(NORTH|SOUTH|EAST|WEST|NORD|SUD|EST|OUEST)$/i.test(row.text.trim());
+    const series = distance || cardinal ? 'small' : row.label?.startsWith('Destination') ? 'distanceDest' : 'dest';
+    const letters = textPath(row.text, 100, 0, .16, series, background === 'green');
     if (!letters.length) continue;
     const points = letters.flatMap((path) => path.flatMap(([, ...values]) =>
       values.flatMap((x, i) => i % 2 ? [] : [[x, values[i + 1]]])));
@@ -306,10 +352,13 @@ function adaptiveSign(state) {
     const top = Math.min(...points.map(([, y]) => y));
     const spanX = Math.max(...points.map(([x]) => x)) - left || 1;
     const spanY = Math.max(...points.map(([, y]) => y)) - top || 1;
+    const fit = Math.min(row.width * width / spanX, row.height * height / spanY);
+    const x = (row.x + (distance ? row.width : 0)) * width - (distance ? spanX * fit : 0);
+    const bottom = (row.y + row.height) * height;
     for (const path of letters) {
       paths.push({ material: foreground, path: path.map(([op, ...values]) => [op, ...values.map((value, i) => i % 2
-        ? (row.y + (value - top) * row.height / spanY) * height
-        : (row.x + (value - left) * row.width / spanX) * width)]) });
+        ? bottom - (top + spanY - value) * fit
+        : x + (value - left) * fit)]) });
     }
   }
   for (const arrow of state.arrows || []) {
@@ -328,7 +377,7 @@ function adaptiveSign(state) {
       ...outline.map(scale),
       ...transform(outline, .89, .055, .045).map(scale),
     ] });
-    const lettering = center(textPath(shield.number, h * .43, y + h * .62, .1, 'routes'));
+    const lettering = center(textPath(shield.number, h * .43, y + h * .62, .1, 'routes', background === 'white'));
     for (const path of lettering) paths.push({ material: foreground, path: transform(path, 1, x + w / 2) });
   }
   for (const divider of state.dividers || []) {

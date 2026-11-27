@@ -2,7 +2,7 @@ import '@fontsource-variable/manrope';
 import '@fontsource/ibm-plex-mono/400.css';
 import '@fontsource/ibm-plex-mono/500.css';
 import './style.css';
-import { defaultsFor, loadFont, makeSign, objZip, svgBody, svgFile, templates } from './sign.js';
+import { defaultsFor, importClearview, installedClearview, loadFont, makeSign, objZip, svgBody, svgFile, templates } from './sign.js';
 
 const icons = {
   logo: '<rect x="4.9" y="4.9" width="14.2" height="14.2" rx="2.6" transform="rotate(45 12 12)"/><path d="M9 15V9h6m0 0-6 6m6-6v4"/>',
@@ -333,10 +333,37 @@ function dialog(title, body) {
   element.showModal();
 }
 
+function fontStatus() {
+  const series = installedClearview();
+  const status = series.length ? `Loaded ${series.join(', ')}.` : 'Load 5-W, 5-W-R, 4-W, or 3-B.';
+  return `${status} Files stay in this tab until you reload.`;
+}
+
+async function loadClearviewFiles(input) {
+  const files = Array.from(input.files);
+  const errors = [];
+  for (const file of files) {
+    try {
+      await importClearview(file);
+    } catch (error) {
+      errors.push(error.message);
+    }
+  }
+  const status = document.querySelector('#clearview-status');
+  if (status) status.textContent = [fontStatus(), ...new Set(errors)].join(' ');
+  if (errors.length < files.length) updateSign();
+  input.value = '';
+}
+
 function referenceDialog() {
   dialog('Reference library', `<p class="dialog-intro">Government of Alberta drawings and guidance used in the studio.</p>
     <a class="dialog-option" href="${import.meta.env.BASE_URL}ia-101.pdf" target="_blank" rel="noopener"><span>${icon('file',20)}</span><div><strong>IA-101 Advance Junction Sign</strong><small>Traffic Sign Catalogue · January 2026</small></div>${icon('external',16)}</a>
     <a class="dialog-option" href="${import.meta.env.BASE_URL}alberta-guide-excerpts.pdf" target="_blank" rel="noopener"><span>${icon('file',20)}</span><div><strong>Highway Guide and Information Sign Manual</strong><small>September 2026 · selected lettering, arrow, shield and IF-6 pages</small></div>${icon('external',16)}</a>
+    <label class="field font-picker">Use licensed ClearviewHwy files
+      <input id="clearview-file" type="file" accept=".otf,.ttf,.woff" multiple>
+    </label>
+    <p id="clearview-status" class="dialog-intro" aria-live="polite">${fontStatus()}</p>
+    <a class="dialog-option" href="https://www.clearviewhwy.com/home/clearview-type-system-display/" target="_blank" rel="noopener"><span>${icon('book',20)}</span><div><strong>ClearviewHwy font licensing</strong><small>Terminal Design</small></div>${icon('external',16)}</a>
     <a class="dialog-option" href="https://www.alberta.ca/traffic-sign-catalogue" target="_blank" rel="noopener"><span>${icon('book',20)}</span><div><strong>Alberta Traffic Sign Catalogue</strong><small>Official IA, IB, IF and IX drawings and scaled artwork</small></div>${icon('external',16)}</a>
     <a class="dialog-option" href="https://open.alberta.ca/publications/highway-guide-and-information-sign-manual" target="_blank" rel="noopener"><span>${icon('book',20)}</span><div><strong>Complete manual on Alberta Open Government</strong></div>${icon('external',16)}</a>`);
 }
@@ -498,6 +525,7 @@ app.addEventListener('click', (event) => {
 
 app.addEventListener('change', (event) => {
   const input = event.target;
+  if (input.id === 'clearview-file') return loadClearviewFiles(input);
   if (input.id === 'photo-file') {
     if (input.files[0]) loadPhoto(input.files[0]);
   }

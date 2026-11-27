@@ -37,7 +37,7 @@ const app = document.querySelector('#app');
 const format = (n) => new Intl.NumberFormat('en-CA', { maximumFractionDigits: 1 }).format(n);
 const escape = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const sessions = { design: defaultsFor('a1'), photo: defaultsFor('diagram') };
-const photo = { image: null, corners: [], status: '', type: 'auto', result: null, busy: false, view: 'source', token: 0 };
+const photo = { image: null, corners: [], candidates: [], candidate: 0, status: '', type: 'auto', result: null, busy: false, view: 'source', token: 0 };
 let mode = 'design';
 let drawing = 'color';
 let zoom = 1;
@@ -71,7 +71,7 @@ function templateList() {
 }
 
 function photoPanel() {
-  const types = options([['auto', 'Auto-detect layout'], ...Object.entries(templates).map(([key,t]) => [key, (key === 'diagram' ? 'IF-6' : 'IA-101 ' + t.code) + ' · ' + t.title])], photo.type);
+  const types = options([['auto', 'Auto-detect layout'], ['adaptive', 'Follow photo layout'], ...Object.entries(templates).map(([key,t]) => [key, (key === 'diagram' ? 'IF-6' : 'IA-101 ' + t.code) + ' · ' + t.title])], photo.type);
   return `<section class="sidebar panel photo-panel" aria-labelledby="photo-title">
     <div class="panel-heading"><div class="heading-icon">${icon('camera', 17)}</div><div><h2 id="photo-title">Source photo</h2><p>Upload a guide sign image</p></div></div>
     <div class="photo-side">
@@ -82,6 +82,7 @@ function photoPanel() {
         <span class="mono media-spec">JPG, PNG, WEBP · 30 MB</span>
       </label>
       <input class="visually-hidden" id="photo-file" type="file" accept="image/jpeg,image/png,image/webp,image/avif,image/heic">
+      ${photo.image && photo.candidates.length > 1 ? `<label class="field">Detected panel<span class="select"><select id="photo-panel">${options(photo.candidates.map((_, i) => [String(i), `Panel ${i + 1}`]), String(photo.candidate))}</select>${icon('chevron', 14)}</span></label>` : ''}
       <label class="field">Template match<span class="select"><select id="photo-type">${types}</select>${icon('chevron', 14)}</span></label>
       <button class="plain-button full" data-action="example">${icon('image', 16)} Load Exit 243 example</button>
       <p class="side-note">The Exit 243 example opens the editable reconstruction based on the Deerfoot Trail photo.</p>
@@ -106,6 +107,44 @@ function numberField(label, name, placeholder, min, max, step = 1) {
   return `<label class="field">${label}<span class="with-unit"><input data-field="${name}" type="number" aria-label="${label}" min="${min}" max="${max}" step="${step}" placeholder="${placeholder}" value="${escape(state()[name])}"><span aria-hidden="true">mm</span></span></label>`;
 }
 
+function placementFields(item, group, index) {
+  return [['x','Left'], ['y','Top'], ['width','Width'], ['height','Height']].map(([key, label]) =>
+    `<label class="field">${label} (%)<input type="number" min="0" max="100" step=".1"
+      data-${group}="${index}" data-placement="${key}" value="${(100 * item[key]).toFixed(1)}"></label>`).join('');
+}
+
+function adaptiveSettings() {
+  const rows = state().legend || [];
+  return `<div class="field-row">${numberField('Panel width', 'panelWidth', '2000', 100, 18000)}
+    ${numberField('Panel height', 'panelHeight', '1000', 100, 10000)}</div>
+    ${selectField('Panel color', 'background', [['green','Green'],['white','White']])}
+    <div class="settings-divider"></div>
+    <div class="section-label">Recognized legend</div>
+    ${rows.map((row, index) => `<details class="advanced">
+      <summary>Text ${index + 1} · ${escape(row.text || 'Empty')}${row.confidence < 72 ? ' · check spelling' : ''} ${icon('chevron',14)}</summary>
+      <label class="field">Text ${index + 1}<input data-legend="${index}" data-placement="text" type="text" value="${escape(row.text)}" maxlength="72"></label>
+      <div class="field-row">${placementFields(row, 'legend', index)}</div>
+    </details>`).join('')}
+    ${(state().arrows || []).map((arrow, index) => `<details class="advanced">
+      <summary>Arrow ${index + 1} · ${escape(arrow.direction)} ${icon('chevron',14)}</summary>
+      <label class="field">Direction<span class="select"><select data-arrows="${index}" data-placement="direction">
+        ${options([['up','Up'],['down','Down'],['left','Left'],['right','Right'],['up-left','Up left'],['up-right','Up right'],['none','Hide']], arrow.direction)}
+      </select>${icon('chevron', 14)}</span></label>
+      <div class="field-row">${placementFields(arrow, 'arrows', index)}</div>
+    </details>`).join('')}
+    ${(state().shields || []).map((shield, index) => `<details class="advanced">
+      <summary>Route shield ${index + 1} · ${escape(shield.number || 'check number')} ${icon('chevron',14)}</summary>
+      <label class="field">Route number<input data-shields="${index}" data-placement="number" type="text" inputmode="numeric" value="${escape(shield.number)}" maxlength="3"></label>
+      <div class="field-row">${placementFields(shield, 'shields', index)}</div>
+    </details>`).join('')}
+    ${rows.length ? '' : '<p class="side-note">No lettering was read. Check the crop or add a text line below.</p>'}
+    <div class="field-row">
+      <button type="button" class="plain-button" data-action="add-legend">Add text line</button>
+      <button type="button" class="plain-button" data-action="add-arrow">Add arrow</button>
+      <button type="button" class="plain-button" data-action="add-shield">Add shield</button>
+    </div>`;
+}
+
 function configPanel() {
   const key = state().template;
   const diagram = isDiagram();
@@ -116,7 +155,7 @@ function configPanel() {
     <div class="panel-heading settings-heading"><div class="heading-icon">${icon('layers', 17)}</div><div><h2 id="settings-title">Sign settings</h2><p>Configure your sign face</p></div><button class="icon-button reset-button" data-action="reset" title="Reset sign settings" aria-label="Reset sign settings">${icon('reset', 17)}</button></div>
     <div class="settings-content">
       <div class="section-label">Panel</div>
-      ${diagram ? `<div class="field-row">${numberField('Panel width', 'panelWidth', 'Auto', 1000, 18000)}${numberField('Panel height', 'panelHeight', '2000', 400, 5000)}</div>`
+      ${key === 'adaptive' ? adaptiveSettings() : `${diagram ? `<div class="field-row">${numberField('Panel width', 'panelWidth', 'Auto', 1000, 18000)}${numberField('Panel height', 'panelHeight', '2000', 400, 5000)}</div>`
         : `${selectField('Roadway size', 'size', [['standard', 'Divided highway / interchange'], ['compact', 'All other roadways']])}${numberField('Panel width', 'panelWidth', 'Auto', 300, 18000)}`}
       <div class="settings-divider"></div>
       <div class="section-label">Sign legend</div>
@@ -137,7 +176,7 @@ function configPanel() {
         ['official-right', 'IX-20 right fork'],
         ['straight', 'Straight'],
         ['none', 'None'],
-      ])}` : ''}
+      ])}` : ''}`}
       <details class="advanced"><summary>3D panel thickness ${icon('chevron',14)}</summary>${numberField('Backing depth', 'thickness', '3', 0.1, 150, 0.1)}</details>
     </div>
     <div class="settings-footer"><button class="primary full" data-action="exports">${icon('download',17)} Export sign ${icon('chevron',14)}</button></div>
@@ -312,13 +351,17 @@ async function loadPhoto(file) {
     if (token !== photo.token) return URL.revokeObjectURL(image.src);
     if (photo.image) URL.revokeObjectURL(photo.image.src);
     const target = engine.findPanel(image);
-    Object.assign(photo, { image, corners: target.corners, name: file.name, result: null, view: 'source',
+    Object.assign(photo, { image, corners: target.corners.slice(), candidates: target.candidates, candidate: 0, name: file.name, result: null, view: 'source',
       status: target.automatic ? 'Panel detected. Align the four handles to its outer edges before analyzing.'
         : 'Drag the four handles to the corners of the main sign. Keep any exit tab outside the outline.' });
     if (mode === 'photo') render();
   } catch (error) {
     if (token === photo.token && mode === 'photo') toast(error.message);
   }
+}
+
+function copyAdaptiveElements(values) {
+  return { legend: values.legend.map((row) => ({ ...row })), arrows: values.arrows.map((arrow) => ({ ...arrow })), shields: values.shields.map((shield) => ({ ...shield })) };
 }
 
 async function analyze() {
@@ -333,11 +376,13 @@ async function analyze() {
     });
     const { template, values, confidences, aspect } = photo.result;
     const base = defaultsFor(template);
-    const height = template === 'diagram' ? 2000 : templates[template].standard.height;
-    sessions.photo = { ...base, ...values, panelWidth: String(Math.round(height * aspect / 10) * 10) };
+    const height = template === 'adaptive' ? 1000 : template === 'diagram' ? 2000 : templates[template].standard.height;
+    sessions.photo = { ...base, ...values, ...(template === 'adaptive' ? { panelHeight: String(height), ...copyAdaptiveElements(values) } : {}), panelWidth: String(Math.round(height * aspect / 10) * 10) };
     const review = Object.keys(confidences).filter((key) => !values[key] || confidences[key] < 72).map((key) =>
       ({ route: 'highway number', secondary: 'right/second destination', tertiary: 'additional right line', exit: 'exit number' })[key] || key);
-    photo.status = review.length
+    photo.status = template === 'adaptive'
+      ? 'Photo layout · compare the text and symbols with the source. Panel size is estimated.'
+      : review.length
       ? `Review OCR: ${review.join(', ')}. Width is estimated from the photo.`
       : 'Review the recognized legend and estimated width before exporting.';
     photo.view = 'reconstruction';
@@ -381,7 +426,7 @@ app.addEventListener('click', (event) => {
   if (action === 'analyze') return analyze();
   if (action === 'example') return loadExample();
   if (action.startsWith('export-')) {
-    const suffix = state().template === 'diagram' ? 'IF-6' : `IA-101-${templates[state().template].code}`;
+    const suffix = state().template === 'adaptive' ? 'photo-sign' : state().template === 'diagram' ? 'IF-6' : `IA-101-${templates[state().template].code}`;
     const name = `alberta-${suffix}`;
     if (action === 'export-obj') return download(objZip(currentSign, name), name + '.zip', 'application/zip');
     const outline = action === 'export-linework';
@@ -394,9 +439,26 @@ app.addEventListener('click', (event) => {
   if (action === 'color' || action === 'outline') drawing = action;
   if (action === 'grid') showGrid = !showGrid;
   if (action === 'dimensions') showDimensions = !showDimensions;
+  if (['add-legend','add-arrow','add-shield'].includes(action)) {
+    const text = action === 'add-legend';
+    const group = text ? 'legend' : action === 'add-arrow' ? 'arrows' : 'shields';
+    const item = text ? { text: '', x: .08, y: .48, width: .84, height: .085, confidence: 100 }
+      : group === 'arrows' ? { direction: 'right', x: .05, y: .42, width: .12, height: .16 }
+      : { number: '', x: .43, y: .13, width: .14, height: .30 };
+    state()[group].push(item);
+    render();
+    const fields = document.querySelectorAll(`[data-${group}="${state()[group].length - 1}"]`);
+    fields[0]?.closest('details')?.setAttribute('open', '');
+    fields[0]?.focus();
+    return;
+  }
   if (action === 'reset') {
-    sessions[mode] = defaultsFor(state().template);
-    if (mode === 'photo' && photo.result?.template) photo.status = 'Template defaults restored.';
+    if (state().template === 'adaptive') {
+      const { values, aspect } = photo.result;
+      sessions.photo = { ...defaultsFor('adaptive'), ...values, ...copyAdaptiveElements(values),
+        panelWidth: String(Math.round(aspect * 100) * 10), panelHeight: '1000' };
+    } else sessions[mode] = defaultsFor(state().template);
+    if (mode === 'photo' && photo.result?.template) photo.status = 'Reconstruction settings restored.';
   }
   if (action === 'source' || action === 'rectified' || action === 'reconstruction') photo.view = action;
   render();
@@ -408,6 +470,15 @@ app.addEventListener('change', (event) => {
     if (input.files[0]) loadPhoto(input.files[0]);
   }
   if (input.id === 'photo-type') photo.type = input.value;
+  if (input.id === 'photo-panel' && !photo.busy) {
+    photo.candidate = Number(input.value);
+    photo.corners = photo.candidates[photo.candidate].slice();
+    photo.result = null;
+    sessions.photo = defaultsFor('diagram');
+    photo.view = 'source';
+    photo.status = 'Review the selected panel corners, then analyze it.';
+    render();
+  }
   if (input.matches('[data-field][type=number]') && input.value && !input.validity.valid) {
     const bounded = Math.min(Number(input.max), Math.max(Number(input.min), Number(input.value)));
     input.value = String(input.step === '1' ? Math.round(bounded) : Math.round(bounded * 10) / 10);
@@ -419,6 +490,22 @@ app.addEventListener('change', (event) => {
 app.addEventListener('input', (event) => {
   const input = event.target;
   const field = input.dataset.field;
+  const group = ['legend', 'arrows', 'shields'].find((name) => input.dataset[name] !== undefined);
+  if (group) {
+    const key = input.dataset.placement;
+    if (input.type === 'number' && (!input.value || !input.validity.valid)) return;
+    const item = state()[group][Number(input.dataset[group])];
+    if (key === 'number') input.value = input.value.replace(/\D/g, '').slice(0, 3);
+    item[key] = input.type === 'number' ? Number(input.value) / 100 : input.value;
+    if (['text','direction','number'].includes(key)) {
+      const summary = input.closest('details').querySelector('summary');
+      summary.firstChild.textContent = group === 'legend'
+        ? `Text ${Number(input.dataset[group]) + 1} · ${item.text || 'Empty'} `
+        : group === 'arrows' ? `Arrow ${Number(input.dataset[group]) + 1} · ${item.direction} `
+        : `Route shield ${Number(input.dataset[group]) + 1} · ${item.number || 'check number'} `;
+    }
+    return updateSign();
+  }
   if (!field) return;
   if (input.type === 'number' && input.value && !input.validity.valid) return;
   if (field === 'route') input.value = input.value.replace(/\D/g, '').slice(0, 3);

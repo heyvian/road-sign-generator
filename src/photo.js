@@ -1,3 +1,4 @@
+import { arrowDirections, arrowVertices } from './sign.js';
 import workerUrl from 'tesseract.js/dist/worker.min.js?url';
 import coreUrl from 'tesseract.js-core/tesseract-core-lstm.wasm.js?url';
 
@@ -22,7 +23,7 @@ export async function readPhoto(blob) {
   }
 }
 
-const green = (r, g, b) => g > 40 && g - r > 21 && g - b > 8 && g > 1.15 * r;
+const green = (r, g, b) => g > 40 && g - r > 21 && (g - b > 8 && g - b < (g - r) * 1.65 || b - r > 24 && g >= b * .87);
 
 function cross(o, a, b) {
   return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
@@ -58,8 +59,7 @@ export function findPanel(image) {
   for (let i = 0; i < mask.length; i++) {
     mask[i] = Number(green(pixels[i * 4], pixels[i * 4 + 1], pixels[i * 4 + 2]));
   }
-  let best = 0;
-  let boundary = [];
+  const components = [];
   const queue = new Int32Array(mask.length);
   for (let i = 0; i < mask.length; i++) {
     if (!mask[i]) continue;
@@ -83,15 +83,17 @@ export function findPanel(image) {
       }
       if (neighbours < 4) edges.push([x, y]);
     }
-    if (end > best) {
-      best = end;
-      boundary = edges;
-    }
+    if (end >= Math.max(120, w * h * 0.002)) components.push({ area: end, boundary: edges });
   }
   const fallback = { automatic: false, corners: [[0.08, 0.2], [0.92, 0.2], [0.92, 0.8], [0.08, 0.8]] };
-  if (best < Math.max(120, w * h * 0.005)) return fallback;
+  const candidates = components.sort((a, b) => b.area - a.area).slice(0, 12)
+    .map(({ area, boundary }) => panelCandidate(area, boundary, w, h)).filter(Boolean).slice(0, 5);
+  return candidates.length ? { automatic: true, corners: candidates[0], candidates } : { ...fallback, candidates: [] };
+}
+
+function panelCandidate(area, boundary, w, h) {
   const hull = hullOf(boundary);
-  if (hull.length < 4) return fallback;
+  if (hull.length < 4) return null;
   const quad = hull.slice();
   while (quad.length > 4) {
     let least = Infinity;
@@ -105,7 +107,7 @@ export function findPanel(image) {
   const start = quad.reduce((min, p, index) => p[0] / w + p[1] / h < quad[min][0] / w + quad[min][1] / h ? index : min, 0);
   const ordered = [...quad.slice(start), ...quad.slice(0, start)];
   const [width, height] = widthHeight(ordered);
-  if (width < 25 || height < 17 || best / (width * height) < 0.42) return fallback;
+  if (width < 25 || height < 17 || area / (width * height) < 0.57) return null;
   const lines = ordered.map((point, index) => {
     const next = ordered[(index + 1) % 4];
     const dx = next[0] - point[0], dy = next[1] - point[1], length = Math.hypot(dx, dy);
@@ -137,7 +139,8 @@ export function findPanel(image) {
     return [clamp((prev.c * line.b - line.c * prev.b) / det / w),
       clamp((prev.a * line.c - line.a * prev.c) / det / h)];
   });
-  return { automatic: true, corners };
+  if (area > w * h * .30 && corners.filter(([x, y]) => x < .012 || x > .988 || y < .012 || y > .988).length >= 3) return null;
+  return corners.every((point, i) => cross(corners[(i + 3) % 4], point, corners[(i + 1) % 4]) > 0) ? corners : null;
 }
 
 function solve(rows) {
@@ -180,7 +183,7 @@ export function rectify(image, corners, includeTab = false) {
   const height = Math.round(width / aspect);
   const extra = includeTab ? Math.round(height * 0.24) : 0;
   const output = canvas(width, height + extra);
-  const context = output.getContext('2d');
+  const context = output.getContext('2d', { willReadFrequently: true });
   const data = context.createImageData(width, height + extra);
   for (let y = 0; y < height + extra; y++) {
     const v = (y - extra) / (height - 1);
@@ -208,11 +211,13 @@ export function rectify(image, corners, includeTab = false) {
   return { output, aspect, extra, height };
 }
 
+const OCR_PADDING = 14;
+
 function crop(source, [x0, y0, x1, y1], predicate) {
   const x = Math.round(x0 * source.width), y = Math.round(y0 * source.height);
   const width = Math.max(1, Math.round((x1 - x0) * source.width));
   const height = Math.max(1, Math.round((y1 - y0) * source.height));
-  const pad = 14;
+  const pad = OCR_PADDING;
   const output = canvas(width + pad * 2, height + pad * 2);
   const context = output.getContext('2d', { willReadFrequently: true });
   context.fillStyle = '#fff';
@@ -230,7 +235,7 @@ function crop(source, [x0, y0, x1, y1], predicate) {
 
 const whiteInk = (r, g, b) => Math.min(r, g, b) > 120 && g - r < 46 && g - b < 62;
 const darkInk = (r, g, b) => Math.max(r, g, b) < 105 && Math.max(r, g, b) - Math.min(r, g, b) < 52;
-const clean = (value) => value.replace(/[^\p{L}\p{N} .&'’/\-]/gu, ' ').replace(/\s+/g, ' ').trim();
+const clean = (value) => value.replace(/[^\p{L}\p{N} #.,&'’/\-]/gu, ' ').replace(/\s+/g, ' ').trim();
 
 function exitTabBox(rectified, side) {
   const { output, extra } = rectified;
@@ -291,7 +296,7 @@ function diagramArrow(source) {
 
 const layout = {
   a1: { destination: [.08,.36,.92,.55], secondary: [.08,.55,.92,.715],
-    distance: [.07,.75,.93,.943], route: [.425,.165,.575,.265] },
+    distance: [.07,.75,.93,.943], route: [.437,.161,.563,.266] },
   a2: { destination: [.08,.42,.92,.677], distance: [.07,.73,.93,.935],
     direction: [.40,.145,.93,.345], route: [.212,.163,.355,.297] },
   a3: { destination: [.055,.15,.945,.46], distance: [.05,.575,.95,.84] },
@@ -320,21 +325,65 @@ export async function analyzePhoto(image, corners, selection, progress) {
     startup,
   ]).finally(() => clearTimeout(startupTimeout));
   try {
-    const read = async (source, rectangle, kind, segmentationMode = PSM.SINGLE_LINE) => {
-      const route = kind === 'route';
+    const read = async (source, rectangle, kind, segmentationMode = PSM.SINGLE_LINE, layout = false) => {
+      const route = kind === 'route' || kind === 'light-route';
       await worker.setParameters({ tessedit_pageseg_mode: segmentationMode, tessedit_char_whitelist: route ? '0123456789' : '' });
-      const ink = route ? darkInk : kind === 'exit'
+      const ink = kind === 'route' || kind === 'dark' ? darkInk : kind === 'exit'
         ? (r, g, b) => Math.min(r, g, b) > 165 && !green(r, g, b) : whiteInk;
-      const { data: result } = await worker.recognize(crop(source, rectangle, ink));
-      return { text: clean(result.text), confidence: result.confidence };
+      const { data: result } = await worker.recognize(crop(source, rectangle, ink), {}, { text: true, blocks: layout });
+      return { text: clean(result.text), confidence: result.confidence, blocks: result.blocks };
     };
     let template = selection;
-    if (selection === 'auto') {
-      const probe = await read(output, [.024,.07,.976,.94], 'probe', PSM.SPARSE_TEXT);
-      if (/\bJUNCTION\b/i.test(probe.text)) {
-        template = aspect > 1.97 ? 'a3' : aspect > 1.29 ? 'a2' : 'a1';
-      } else {
-        template = aspect > 2.78 ? 'diagram' : aspect > 1.97 ? 'a3' : aspect > 1.29 ? 'a2' : 'a1';
+    if (selection === 'auto' || selection === 'adaptive') {
+      const outline = inspectPanel(output);
+      const inset = [.033, .055, .967, .945];
+      const probe = await read(output, inset, outline.background === 'white' ? 'dark' : 'probe', PSM.SPARSE_TEXT, true);
+      const whole = probe.text;
+      const isJunction = /\bJUNCTION\b/i.test(whole)
+        && /\d+(?:[.,]\d+)?\s*(?:km|m)\b/i.test(whole);
+      const isDiagram = aspect > 2.35 && /\b(?:NORTH|SOUTH|EAST|WEST)\b/i.test(whole)
+        && /\d+(?:[.,]\d+)?\s*(?:km|m)\b/i.test(whole)
+        && ['split', 'official-split'].includes(diagramArrow(output).value)
+        && (whole.match(/\d+(?:[.,]\d+)?\s*(?:km|m)\b/gi) || []).length === 1;
+      if (selection === 'auto' && isJunction) template = aspect > 1.97 ? 'a3' : aspect > 1.29 ? 'a2' : 'a1';
+      else if (selection === 'auto' && isDiagram) template = 'diagram';
+      else {
+        const layoutInset = [.009, .025, .991, .975];
+        const ink = outline.background === 'white' ? 'dark' : 'probe';
+        const sparse = await read(output, layoutInset, ink, PSM.SPARSE_TEXT, true);
+        let legend = positionedLegend(sparse.blocks, output, layoutInset);
+        if (!legend.length) {
+          const block = await read(output, layoutInset, ink, PSM.SINGLE_BLOCK, true);
+          legend = positionedLegend(block.blocks, output, layoutInset);
+        }
+        const symbols = positionedSymbols(output, outline.background, legend);
+        for (const arrow of symbols.arrows) {
+          const arrowOnly = /^[-–<>^TtIilv]$/;
+          legend = legend.flatMap((row) => {
+            const sameLine = arrow.y < row.y + row.height && arrow.y + arrow.height > row.y;
+            if (!sameLine || Math.abs(row.x - arrow.x) > arrow.width * .25) return [row];
+            const [first, ...remainder] = row.text.split(' ');
+            const insideArrow = row.x + row.width <= arrow.x + arrow.width * 1.12
+              && row.y >= arrow.y - arrow.height * .16 && row.y + row.height <= arrow.y + arrow.height * 1.16;
+            if (insideArrow && arrow.score >= .89) return [];
+            if (!arrowOnly.test(first)) return [row];
+            if (!remainder.length) return [];
+            const left = arrow.x + arrow.width;
+            return [{ ...row, text: remainder.join(' '), x: left, width: Math.max(.03, row.x + row.width - left) }];
+          });
+        }
+        for (const shield of symbols.shields) {
+          const numberBox = [shield.x + .11 * shield.width, shield.y + .11 * shield.height,
+            shield.x + .89 * shield.width, shield.y + .69 * shield.height];
+          const number = await read(output, numberBox, outline.background === 'white' ? 'route' : 'light-route', PSM.SINGLE_WORD);
+          shield.number = number.text.replace(/\D/g, '').slice(0, 3);
+          if (shield.number) {
+            legend = legend.filter((row) => row.x < shield.x || row.x + row.width > shield.x + shield.width
+              || row.y < shield.y || row.y + row.height > shield.y + shield.height);
+          }
+        }
+        return { template: 'adaptive', values: { legend, ...outline, ...symbols }, confidences: {}, aspect,
+          rectified: output.toDataURL('image/jpeg', 0.9) };
       }
     }
     progress('Reading sign fields…');
@@ -378,4 +427,192 @@ export async function analyzePhoto(image, corners, selection, progress) {
   } finally {
     await worker.terminate();
   }
+}
+
+function inspectPanel(source) {
+  const { width, height } = source;
+  const pixels = source.getContext('2d').getImageData(0, 0, width, height).data;
+  let greenCount = 0, whiteCount = 0;
+  const sample = (x, y) => {
+    const index = (y * width + x) * 4;
+    return [pixels[index], pixels[index + 1], pixels[index + 2]];
+  };
+  for (let y = Math.floor(height * .15); y < height * .85; y += 6) {
+    for (let x = Math.floor(width * .1); x < width * .9; x += 6) {
+      const rgb = sample(x, y);
+      if (green(...rgb)) greenCount++;
+      if (whiteInk(...rgb)) whiteCount++;
+    }
+  }
+  const background = whiteCount > greenCount * 1.7 ? 'white' : 'green';
+  const borderInk = background === 'white' ? darkInk : whiteInk;
+  const thickness = [];
+  for (let k = 2; k <= 8; k++) {
+    const x = Math.round(k / 10 * width);
+    for (const fromBottom of [false, true]) {
+      let found = 0;
+      let run = 0;
+      for (let i = 0; i <= height * .035; i++) {
+        const y = fromBottom ? height - 1 - i : i;
+        if (borderInk(...sample(x, y))) {
+          run++;
+          found = Math.max(found, run);
+        } else run = 0;
+      }
+      if (found) thickness.push(found / height);
+    }
+  }
+  thickness.sort((a, b) => a - b);
+  return { background, borderRatio: thickness.length >= 4 ? Math.min(.026, thickness[Math.floor(thickness.length / 2)]) : 0 };
+}
+
+function positionedLegend(blocks, source, inset) {
+  const { width, height } = source;
+  const left = Math.round(inset[0] * width) - OCR_PADDING;
+  const top = Math.round(inset[1] * height) - OCR_PADDING;
+  const output = [];
+  for (const block of blocks || []) {
+    for (const paragraph of block.paragraphs) {
+      for (const line of paragraph.lines) {
+        let last;
+        for (const word of line.words) {
+          const text = clean(word.text.replace(/(\d),(?=\d)/g, '$1.'));
+          if (!/[\p{L}\p{N}]/u.test(text)) continue;
+          const { x0, y0, x1, y1 } = word.bbox;
+          const gap = last ? x0 - last.right : Infinity;
+          if (gap >= -2 && gap < Math.max(4, (y1 - y0) * .9)) {
+            last.text += ' ' + text;
+            last.top = Math.min(last.top, y0);
+            last.bottom = Math.max(last.bottom, y1);
+            last.right = x1;
+            last.confidence = Math.min(last.confidence, word.confidence);
+          } else {
+            last = { text, left: x0, top: y0, right: x1, bottom: y1, confidence: word.confidence };
+            output.push(last);
+          }
+        }
+      }
+    }
+  }
+  return output.sort((a, b) => a.top - b.top || a.left - b.left).slice(0, 32).map((row) => ({
+    text: row.text, x: (row.left + left) / width, y: (row.top + top) / height,
+    width: (row.right - row.left) / width, height: (row.bottom - row.top) / height,
+    confidence: row.confidence,
+  })).filter((row) => !(row.height < .019 && (row.x < .035 || row.x + row.width > .965)));
+}
+
+function positionedSymbols(source, background, legend) {
+  const { width, height } = source;
+  const context = source.getContext('2d');
+  const rgba = context.getImageData(0, 0, width, height).data;
+  const ink = background === 'white' ? darkInk : whiteInk;
+  const widthPadding = Math.round(width * .025);
+  const heightPadding = Math.round(height * .045);
+  const mask = new Uint8Array(width * height);
+  const dividers = [];
+  let dividerStart = -1;
+  for (let y = heightPadding; y < height - heightPadding; y++) {
+    let rowInk = 0;
+    for (let x = widthPadding; x < width - widthPadding; x++) {
+      const index = y * width + x;
+      if (ink(rgba[index * 4], rgba[index * 4 + 1], rgba[index * 4 + 2])) {
+        mask[index] = 1;
+        rowInk++;
+      }
+    }
+    if (rowInk > width * .82) {
+      if (dividerStart < 0) dividerStart = y;
+      mask.fill(0, y * width, (y + 1) * width);
+    } else if (dividerStart >= 0) {
+      if (y - dividerStart < height * .025) dividers.push({ y: dividerStart / height, height: (y - dividerStart) / height });
+      dividerStart = -1;
+    }
+  }
+  const queue = new Int32Array(mask.length);
+  const arrows = [];
+  const shields = [];
+  const templates = arrowDirections.map((direction) => [direction, arrowVertices(direction)]);
+  for (let start = 0; start < mask.length && arrows.length < 16; start++) {
+    if (!mask[start]) continue;
+    let end = 1;
+    queue[0] = start;
+    mask[start] = 0;
+    let left = width, top = height, right = 0, bottom = 0;
+    for (let i = 0; i < end; i++) {
+      const index = queue[i], x = index % width, y = Math.floor(index / width);
+      left = Math.min(left, x); right = Math.max(right, x);
+      top = Math.min(top, y); bottom = Math.max(bottom, y);
+      for (const neighbor of [index - 1,index + 1,index - width,index + width]) {
+        if (mask[neighbor]) {
+          mask[neighbor] = 0;
+          queue[end++] = neighbor;
+        }
+      }
+    }
+    const w = right - left + 1, h = bottom - top + 1;
+    if (Math.min(w, h) < 9 || Math.max(w, h) < height * .055 || w > width * .45 || h > height * .55) continue;
+    const x = left / width, y = top / height, spanX = w / width, spanY = h / height;
+    const reference = new Uint8Array(w * h);
+    for (let i = 0; i < end; i++) {
+      const index = queue[i];
+      reference[(Math.floor(index / width) - top) * w + index % width - left] = 1;
+    }
+    if (shields.length < 8 && h / w > .8 && h / w < 1.2 && h > height * .15 && end < .25 * w * h
+      && looksLikeShield(reference, w, h)) {
+      shields.push({ x, y, width: spanX, height: spanY, number: '' });
+      continue;
+    }
+    const overlapsText = legend.some((row) => x + spanX * .55 > row.x && x + spanX * .45 < row.x + row.width
+      && y + spanY * .55 > row.y && y + spanY * .45 < row.y + row.height
+      && !(Math.abs(row.x - x) <= spanX * .25 && /^[-–<>^TtIilv](?: |$)/.test(row.text)));
+    let best = .7;
+    let direction;
+    for (const [candidate, points] of templates) {
+      let overlap = 0, union = 0;
+      for (let sy = 0; sy < 20; sy++) {
+        for (let sx = 0; sx < 20; sx++) {
+          const px = (sx + .5) / 20, py = (sy + .5) / 20;
+          let inside = false;
+          for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
+            const [ax, ay] = points[i], [bx, by] = points[j];
+            if ((ay > py) !== (by > py) && px < (bx - ax) * (py - ay) / (by - ay) + ax) inside = !inside;
+          }
+          const actual = reference[Math.floor(py * h) * w + Math.floor(px * w)];
+          if (actual && inside) overlap++;
+          if (actual || inside) union++;
+        }
+      }
+      if (overlap / union > best) {
+        best = overlap / union;
+        direction = candidate;
+      }
+    }
+    if (direction && (!overlapsText || best >= .89)) arrows.push({ direction, x, y, width: spanX, height: spanY, score: best });
+  }
+  return { arrows, shields, dividers: dividers.slice(0, 12) };
+}
+
+function looksLikeShield(pixels, width, height) {
+  const points = [[.015,.018],[.985,.018],[.985,.72],[.5,.98],[.015,.72]];
+  const sampleRadius = Math.max(1, Math.round(Math.min(width, height) * .049));
+  let hits = 0;
+  let total = 0;
+  for (let i = 0; i < points.length; i++) {
+    const [x1, y1] = points[i];
+    const [x2, y2] = points[(i + 1) % points.length];
+    for (let j = 1; j < 8; j++) {
+      const x = Math.round((x1 + (x2 - x1) * j / 8) * (width - 1));
+      const y = Math.round((y1 + (y2 - y1) * j / 8) * (height - 1));
+      let present = false;
+      for (let dy = -sampleRadius; dy <= sampleRadius && !present; dy++) {
+        for (let dx = -sampleRadius; dx <= sampleRadius && !present; dx++) {
+          if (x + dx < 0 || x + dx >= width || y + dy < 0 || y + dy >= height) continue;
+          present = Boolean(pixels[(y + dy) * width + x + dx]);
+        }
+      }
+      hits += Number(present);
+      total++;
+    }
+  }
+  return hits / total >= .89;
 }

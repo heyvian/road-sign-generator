@@ -47,7 +47,7 @@ export async function loadFont() {
 
 export function defaultsFor(template) {
   return { template, size: 'standard', marker: 'auto', thickness: 3, panelWidth: '', panelHeight: '',
-    ...templates[template].defaults };
+    ...templates[template]?.defaults };
 }
 
 function transform(commands, scale = 1, tx = 0, ty = 0) {
@@ -229,7 +229,68 @@ function diagramSign(state) {
     widened: requested > 0 && requested < width };
 }
 
+export const arrowDirections = Object.keys(manual.directionalArrows);
+
+export function arrowVertices(direction) {
+  return flatten(manual.directionalArrows[direction])[0];
+}
+
+function adaptiveSign(state) {
+  const width = Number(state.panelWidth) || 2000;
+  const height = Number(state.panelHeight) || 1000;
+  const border = (state.borderRatio || 0) * height;
+  const radius = border ? Math.min(height * .055, width * .055) : 0;
+  const background = state.background === 'white' ? 'white' : 'green';
+  const foreground = background === 'white' ? 'black' : 'white';
+  const paths = [{ material: background, path: roundedRectangle(0, 0, width, height, radius), depth: 0 }];
+  if (border > 0) paths.push({ material: foreground, path: [
+    ...roundedRectangle(0, 0, width, height, radius),
+    ...roundedRectangle(border, border, width - border * 2, height - border * 2, Math.max(0, radius - border)),
+  ] });
+  for (const row of state.legend || []) {
+    const letters = textPath(row.text, 100, 0, .16, /^\d+(?:[.,]\d+)?\s*(?:km|m)?$/i.test(row.text) ? 'small' : 'dest');
+    if (!letters.length) continue;
+    const points = letters.flatMap((path) => path.flatMap(([, ...values]) =>
+      values.flatMap((x, i) => i % 2 ? [] : [[x, values[i + 1]]])));
+    const left = Math.min(...points.map(([x]) => x));
+    const top = Math.min(...points.map(([, y]) => y));
+    const spanX = Math.max(...points.map(([x]) => x)) - left || 1;
+    const spanY = Math.max(...points.map(([, y]) => y)) - top || 1;
+    for (const path of letters) {
+      paths.push({ material: foreground, path: path.map(([op, ...values]) => [op, ...values.map((value, i) => i % 2
+        ? (row.y + (value - top) * row.height / spanY) * height
+        : (row.x + (value - left) * row.width / spanX) * width)]) });
+    }
+  }
+  for (const arrow of state.arrows || []) {
+    if (arrow.direction === 'none') continue;
+    const path = manual.directionalArrows[arrow.direction].map(([op, ...values]) => [op, ...values.map((value, i) => i % 2
+      ? (arrow.y + value * arrow.height) * height : (arrow.x + value * arrow.width) * width)]);
+    paths.push({ material: foreground, path });
+  }
+  for (const shield of state.shields || []) {
+    if (shield.hidden) continue;
+    const x = shield.x * width, y = shield.y * height;
+    const w = shield.width * width, h = shield.height * height;
+    const outline = catalogue.shield[0];
+    const scale = ([op, ...values]) => [op, ...values.map((value, i) => i % 2 ? y + value * h : x + value * w)];
+    paths.push({ material: foreground, path: [
+      ...outline.map(scale),
+      ...transform(outline, .89, .055, .045).map(scale),
+    ] });
+    const lettering = center(textPath(shield.number, h * .43, y + h * .62, .1, 'routes'));
+    for (const path of lettering) paths.push({ material: foreground, path: transform(path, 1, x + w / 2) });
+  }
+  for (const divider of state.dividers || []) {
+    paths.push({ material: foreground, path: roundedRectangle(width * .014, divider.y * height,
+      width * .972, divider.height * height, 0) });
+  }
+  return { width, height, panelHeight: height, panelRadius: radius, border, radius, paths, panels: [[0, 0, width, height]],
+    approximate: true, photoDerived: true, adaptive: true, thickness: Math.max(.1, Number(state.thickness) || 3) };
+}
+
 export function makeSign(state) {
+  if (state.template === 'adaptive') return adaptiveSign(state);
   if (state.template === 'diagram') return diagramSign(state);
   const template = templates[state.template];
   const size = template[state.size];
@@ -333,7 +394,7 @@ export function svgBody(sign, outline = false) {
 
 export function svgFile(sign, outline = false) {
   const dims = `${sign.width} ${sign.height}`;
-  const title = sign.photoDerived ? 'Alberta IF-6 freeway diagrammatic sign' : 'Alberta IA-101 advance junction sign';
+  const title = sign.adaptive ? 'Photo-derived guide sign' : sign.photoDerived ? 'Alberta IF-6 freeway diagrammatic sign' : 'Alberta IA-101 advance junction sign';
   return `<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" width="${sign.width}mm" height="${sign.height}mm" viewBox="0 0 ${dims}"><title>${title}</title>${svgBody(sign, outline)}</svg>\n`;
 }
 
@@ -379,7 +440,7 @@ function contains(ring, [x, y]) {
 }
 
 export function objFiles(sign, basename) {
-  const obj = [`# Alberta ${sign.photoDerived ? 'IF-6' : 'IA-101'} sign. Units: metres. X right, Y up, Z front.`, `mtllib ${basename}.mtl`];
+  const obj = [`# Alberta ${sign.adaptive ? 'photo-derived' : sign.photoDerived ? 'IF-6' : 'IA-101'} sign. Units: metres. X right, Y up, Z front.`, `mtllib ${basename}.mtl`];
   let nextIndex = 1;
   function vertices(points, z) {
     const offset = nextIndex;
@@ -414,12 +475,12 @@ export function objFiles(sign, basename) {
   }
   obj.push('o Panel_Backing', `usemtl ${materials.aluminum.name}`);
   for (const [x, y, width, height] of sign.panels) {
-    const panel = [[x, y], [x + width, y], [x + width, y + height], [x, y + height]];
+    const [panel] = flatten(roundedRectangle(x, y, width, height, sign.panelRadius || 0));
     const front = vertices(panel, 0);
     const back = vertices(panel, -sign.thickness);
-    obj.push(`f ${back} ${back + 1} ${back + 2} ${back + 3}`);
-    for (let i = 0; i < 4; i++) {
-      const j = (i + 1) % 4;
+    obj.push('f ' + panel.map((_, i) => back + i).join(' '));
+    for (let i = 0; i < panel.length; i++) {
+      const j = (i + 1) % panel.length;
       obj.push(`f ${front + i} ${front + j} ${back + j} ${back + i}`);
     }
   }

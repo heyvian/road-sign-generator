@@ -92,6 +92,16 @@ def main():
             "path": extract(drawing, rect.tl, 1 / rect.height),
         }
 
+    directional_arrows = {}
+    arrow_table = manual[19].get_drawings()
+    for name, index in [("left", 129), ("up", 128), ("right", 127), ("down", 126),
+                        ("up-left", 122), ("up-right", 124)]:
+        drawing = arrow_table[index]
+        rect = drawing["rect"]
+        directional_arrows[name] = [[op, *(round(value * rect.height / rect.width, 4) if i % 2 == 0 else value
+                                            for i, value in enumerate(points))]
+                                    for op, *points in extract(drawing, rect.tl, 1 / rect.height)]
+
     markers = {}
     for name, drawings, indices, colors in [
         ("wide", shield, [184, 185], ["white", "black"]),
@@ -109,7 +119,8 @@ def main():
 
     output = Path(__file__).resolve().parents[1] / "src" / "manual.json"
     output.write_text(json.dumps({"dest": dest, "small": small, "routes": routes, "arrows": arrows,
-                                  "deerfoot": deerfoot_paths, "markers": markers},
+                                  "deerfoot": deerfoot_paths, "markers": markers,
+                                  "directionalArrows": directional_arrows},
                                  separators=(",", ":")) + "\n")
 
 

@@ -827,7 +827,7 @@ export function objFiles(sign, basename, settings) {
     }
   }
   sign.paths.forEach(({ material, path, depth, fillRule, panel }, index) => {
-    obj.push(`g ${material}_${index}`, `usemtl ${palette[material].name}`);
+    obj.push(`g Face_${index}_${material}`, `usemtl ${palette[material].name}`);
     // Separate the design layers by fractions of a millimetre to prevent z-fighting.
     const z = depth ?? (index + 1) * .025;
     surface(path, z + (installation.panelDepths[panel] ?? 0), fillRule);

@@ -104,21 +104,30 @@ export function createViewer(host) {
     const colors = new Map(Object.entries(palette).map(([key, record]) => [record.name, [key, record.hex]]));
     const renderMaterials = new Map();
     const temporary = new Set();
-    function apply(material) {
+    function apply(material, overlay) {
       const name = material.name;
       temporary.add(material);
-      if (!renderMaterials.has(name)) {
+      const cacheKey = overlay ? `${name}_overlay` : name;
+      if (!renderMaterials.has(cacheKey)) {
         const [key, color] = colors.get(name) || ['', '#b1b7b7'];
         const metal = ['aluminum', 'steel', 'hardware'].includes(key);
         const shaded = metal || ['timber', 'plywood', 'concrete'].includes(key);
-        renderMaterials.set(name, shaded
+        renderMaterials.set(cacheKey, shaded
           ? new MeshStandardMaterial({ name, color, metalness: metal ? .28 : 0, roughness: metal ? .49 : .9 })
-          : new MeshBasicMaterial({ name, color, side: FrontSide }));
+          : new MeshBasicMaterial({ name, color, side: FrontSide, depthWrite: !overlay,
+              polygonOffset: overlay, polygonOffsetUnits: -1 }));
       }
-      return renderMaterials.get(name);
+      return renderMaterials.get(cacheKey);
     }
     next.traverse((node) => {
-      if (node.isMesh) node.material = Array.isArray(node.material) ? node.material.map(apply) : apply(node.material);
+      if (!node.isMesh) return;
+      const match = /^Face_(\d+)_/.exec(node.name);
+      const layer = match ? Number(match[1]) : -1;
+      const overlay = layer >= 0 && sign.paths[layer].depth !== 0;
+      // Paint the thin artwork in SVG order while retaining depth tests against the structure.
+      if (overlay) node.renderOrder = layer + 1;
+      const style = (material) => apply(material, overlay);
+      node.material = Array.isArray(node.material) ? node.material.map(style) : style(node.material);
     });
     temporary.forEach((material) => material.dispose());
     clearModel();

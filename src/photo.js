@@ -25,6 +25,7 @@ export async function readPhoto(blob) {
 
 const green = (r, g, b) => g > 40 && g - r > Math.max(21, g * .31)
   && (g - b > 8 && g - b < (g - r) * 1.65 || b - r > 24 && g >= b * .87);
+const warm = (r, g, b) => r > 122 && g > 78 && g <= r * 1.10 && r - b > 42 && g - b > 28;
 
 function cross(o, a, b) {
   return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
@@ -59,6 +60,8 @@ export function findPanel(image) {
   context.drawImage(image, 0, 0, w, h);
   const pixels = context.getImageData(0, 0, w, h).data;
   const panels = panelCandidates(pixels, w, h, green);
+  const exitOnly = exitOnlyCandidate(pixels, w, h, panels);
+  if (exitOnly) return { automatic: true, corners: exitOnly, candidates: [exitOnly, ...panels.slice(0, 4)], exitOnly: true };
   const { assembly, stacked } = clusterCandidate(panels, w, h, pixels);
   const candidates = stacked ? [stacked.frame, stacked.lower, ...panels.slice(0, 5)]
     : [...(assembly ? [assembly] : []), ...panels.slice(0, 5)];
@@ -66,7 +69,7 @@ export function findPanel(image) {
     : { automatic: false, corners: [[.08, .2], [.92, .2], [.92, .8], [.08, .8]], candidates: [] };
 }
 
-function panelCandidates(pixels, w, h, ink, minimumFill = .57) {
+function panelCandidates(pixels, w, h, ink, minimumFill = .57, allowClipped = false) {
   const mask = new Uint8Array(w * h);
   for (let i = 0; i < mask.length; i++) {
     mask[i] = Number(ink(pixels[i * 4], pixels[i * 4 + 1], pixels[i * 4 + 2], i % w / w, Math.floor(i / w) / h));
@@ -99,7 +102,42 @@ function panelCandidates(pixels, w, h, ink, minimumFill = .57) {
     if (end >= Math.max(120, w * h * 0.002)) components.push({ area: end, boundary: edges });
   }
   return components.sort((a, b) => b.area - a.area).slice(0, 12)
-    .map(({ area, boundary }) => panelCandidate(area, boundary, w, h, minimumFill)).filter(Boolean);
+    .map(({ area, boundary }) => panelCandidate(area, boundary, w, h, minimumFill, allowClipped)).filter(Boolean);
+}
+
+function exitOnlyCandidate(pixels, width, height, panels) {
+  const size = (points) => widthHeight(points.map(([x,y]) => [x * width, y * height]));
+  const strips = panelCandidates(pixels, width, height, warm, .59, true).filter((strip) => {
+    const [w, h] = size(strip);
+    return w >= width * .16 && w > h * 3;
+  });
+  if (!strips.length) return null;
+  const greenPanels = panels.length ? panels : panelCandidates(pixels, width, height, green, .52, true);
+  const clamp = (n) => Math.max(0, Math.min(.999, n));
+  const expand = (points) => {
+    const [w, h] = size(points);
+    const center = [0, 1].map((axis) => points.reduce((sum, point) => sum + point[axis] / 4, 0));
+    if (w > width * .92 && h > height * .87 && center.every((value) => Math.abs(value - .5) < .04)) {
+      return [[0,0], [.999,0], [.999,.999], [0,.999]];
+    }
+    return points.map(([x, y]) => [clamp(center[0] + (x - center[0]) * 1.045), clamp(center[1] + (y - center[1]) * 1.075)]);
+  };
+  for (const strip of strips) {
+    const [stripWidth, stripHeight] = size(strip);
+    for (const panel of greenPanels) {
+      const [panelWidth, panelHeight] = size(panel);
+      if (stripWidth < panelWidth * .72 || stripWidth > panelWidth * 1.13
+        || stripHeight < panelHeight * .14 || stripHeight > panelHeight * .68) continue;
+      const aligns = ([[x,y], [sx,sy]], vertical) =>
+        Math.abs(x - sx) * width < panelWidth * .15 && Math.abs(y - sy) * height < panelHeight * vertical;
+      if ([[panel[2], strip[2]], [panel[3], strip[3]]].every((edge) => aligns(edge, .10))) return expand(panel);
+      const joined = [panel[0], panel[1], strip[2], strip[3]];
+      const aligned = [[panel[3], strip[0]], [panel[2], strip[1]]].every((edge) => aligns(edge, .16));
+      if (!aligned || !joined.every((point, i) => cross(joined[(i + 3) % 4], point, joined[(i + 1) % 4]) > 0)) continue;
+      return expand(joined);
+    }
+  }
+  return null;
 }
 
 function clusterCandidate(candidates, w, h, pixels) {
@@ -185,7 +223,7 @@ function findUpperMarker(pixels, w, h, lower, seam) {
   return marker;
 }
 
-function panelCandidate(area, boundary, w, h, minimumFill) {
+function panelCandidate(area, boundary, w, h, minimumFill, allowClipped) {
   const hull = hullOf(boundary);
   if (hull.length < 4) return null;
   const quad = hull.slice();
@@ -233,7 +271,7 @@ function panelCandidate(area, boundary, w, h, minimumFill) {
     return [clamp((prev.c * line.b - line.c * prev.b) / det / w),
       clamp((prev.a * line.c - line.a * prev.c) / det / h)];
   });
-  if (area > w * h * .30 && corners.filter(([x, y]) => x < .012 || x > .988 || y < .012 || y > .988).length >= 3) return null;
+  if (!allowClipped && area > w * h * .30 && corners.filter(([x, y]) => x < .012 || x > .988 || y < .012 || y > .988).length >= 3) return null;
   return corners.every((point, i) => cross(corners[(i + 3) % 4], point, corners[(i + 1) % 4]) > 0) ? corners : null;
 }
 
@@ -454,6 +492,67 @@ const layout = {
     direction: [.166,.166,.405,.345], distance: [.387,.73,.62,.928] },
 };
 
+function inspectExitStrip(source) {
+  const w = 80, h = 100;
+  const sample = canvas(w, h).getContext('2d', { willReadFrequently: true });
+  sample.drawImage(source, 0, 0, w, h);
+  const { data } = sample.getImageData(0, 0, w, h);
+  const rows = [];
+  let covered = 0, bandRed = 0, bandGreen = 0;
+  for (let y = 14; y < 99; y++) {
+    let hits = 0, totalR = 0, totalG = 0;
+    for (let x = 5; x < w - 5; x++) {
+      const at = (y * w + x) * 4;
+      const [r, g, b] = [data[at], data[at + 1], data[at + 2]];
+      if (y < 50 && green(r,g,b)) covered++;
+      if (y >= 58 && warm(r,g,b)) { hits++; totalR += r; totalG += g; }
+    }
+    if (hits > (w - 10) * .61) { rows.push(y); bandRed += totalR; bandGreen += totalG; }
+  }
+  const first = rows[0], last = rows.at(-1);
+  if (covered < (w - 10) * 36 * .45 || rows.length < 12 || last < 83 || last - first > rows.length + 6) return null;
+  return { top: first / h, bottom: (last + 1) / h, color: bandGreen / bandRed > .82 ? 'yellow' : 'amber' };
+}
+
+async function readExitOnly(source, band, read, psm, forced) {
+  if (!band && !forced) return null;
+  const { top, bottom, color } = band || { top: .71, bottom: .955, color: 'amber' };
+  if (!forced) {
+    const left = await read(source, [.066, top + .015, .367, bottom], 'adaptive-dark', psm.SINGLE_WORD);
+    const right = await read(source, [.588, top + .015, .942, bottom], 'adaptive-dark', psm.SINGLE_WORD);
+    if (!/^EXIT$/i.test(left.text) || !/^ONLY$/i.test(right.text)) return null;
+  }
+  const readLine = async (box, parse) => {
+    const solid = await read(source, box, 'probe', psm.SINGLE_LINE, true);
+    const contrast = !parse(solid.text) || solid.confidence < 78
+      ? await read(source, box, 'adaptive-light', psm.SINGLE_LINE, true) : null;
+    const result = contrast && parse(contrast.text) && (!parse(solid.text) || contrast.confidence > solid.confidence) ? contrast : solid;
+    const rows = positionedLegend(result.blocks, source, box);
+    if (!rows.length || !parse(result.text)) return result;
+    const x = Math.min(...rows.map((row) => row.x));
+    const y = Math.min(...rows.map((row) => row.y));
+    const width = Math.max(...rows.map((row) => row.x + row.width)) - x;
+    const height = Math.max(...rows.map((row) => row.y + row.height)) - y;
+    return { ...result, position: { x, y, width, height } };
+  };
+  const hasLetters = (value) => /\p{L}{2}/u.test(value);
+  const parseDistance = (value) => value.match(/^(\d+(?:[.,]\s*\d+)?)(\s*)(km|m)\b/i);
+  const destination = await readLine([.045, top * .12, .955, top * .563], hasLetters);
+  const distance = await readLine([.16, top * .565, .84, top * .948], parseDistance);
+  const parsed = parseDistance(distance.text);
+  const number = (parsed?.[1] || distance.text.match(/^\d+(?:[.,]\s*\d+)?/)?.[0] || '').replace(/\s/g, '').replace(',', '.');
+  if (!forced && (!number || !hasLetters(destination.text) || destination.confidence < 48)) return null;
+  const unit = parsed?.[3].toLowerCase() || 'm';
+  const compactUnit = parsed ? !parsed[2] : true;
+  return { values: {
+    destination: hasLetters(destination.text) ? destination.text : '',
+    distance: number, unit, compactUnit,
+    bandColor: color, bandPercent: String(Math.max(17, Math.min(42, Math.round((1 - top) * 100)))),
+    ...(destination.position ? { destinationPosition: { ...destination.position, text: destination.text } } : {}),
+    ...(distance.position ? { distancePosition: { ...distance.position, text: `${number}${compactUnit ? '' : ' '}${unit}` } } : {}),
+  }, confidences: { destination: destination.confidence, distance: parsed ? distance.confidence : 0 } };
+}
+
 export async function analyzePhoto(image, corners, selection, progress) {
   progress('Correcting perspective…');
   const stacked = selection === 'auto' || selection === 'assembly' ? findPanel(image).stacked : null;
@@ -491,6 +590,12 @@ export async function analyzePhoto(image, corners, selection, progress) {
       const { data: result } = await worker.recognize(crop(source, rectangle, ink), {}, { text: true, blocks: layout });
       return { text: clean(result.text), confidence: result.confidence, blocks: result.blocks };
     };
+    if (selection === 'auto' || selection === 'exitOnly') {
+      const band = inspectExitStrip(output);
+      if (band || selection === 'exitOnly') progress('Reading the EXIT ONLY sign…');
+      const exitOnly = await readExitOnly(output, band, read, PSM, selection === 'exitOnly');
+      if (exitOnly) return { template: 'exitOnly', ...exitOnly, aspect, rectified: output.toDataURL('image/jpeg', .9) };
+    }
     async function adaptive(outline = inspectPanel(output)) {
       const layoutInset = [.009, .025, .991, .975];
       const ink = outline.background === 'white' ? 'dark' : 'probe';

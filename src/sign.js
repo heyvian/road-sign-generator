@@ -5,6 +5,7 @@ import catalogue from './catalogue.json';
 import manual from './manual.json';
 import scaledArrows from './scaled-arrows.json';
 import routeAssembly from './route-assembly.json';
+import exitOnlyArtwork from './exit-only.json';
 import { buildInstallation, installationMaterials, mountingProfiles, signSubstrate } from './installation.js';
 
 export const templates = {
@@ -35,12 +36,19 @@ export const templates = {
     defaults: { destination: 'Deerfoot Trail', secondary: 'Bow Bottom Trail', tertiary: 'Anderson Road',
       route: '2', direction: 'SOUTH', distance: '0.5', unit: 'km', exit: '243', exitSide: 'right', arrow: 'split' },
   },
+  exitOnly: {
+    code: 'IF-1(C)', title: 'Single-lane exit only', description: 'Advance guide sign with an EXIT ONLY strip',
+    defaults: { destination: 'Memorial Dr', distance: '300', unit: 'm', bandColor: 'amber', bandPercent: '29', compactUnit: true },
+    standard: { width: 4500, height: 2490 },
+  },
 };
 
 export const materials = {
   green: { name: 'Panel_Green', hex: '#078341' },
   white: { name: 'Reflective_White', hex: '#FFFFFF' },
   black: { name: 'Shield_Black', hex: '#000000' },
+  amber: { name: 'Exit_Amber', hex: '#f4a448' },
+  yellow: { name: 'Exit_Yellow', hex: '#f5eb19' },
   aluminum: { name: 'Panel_Back', hex: '#A7B0B3' },
 };
 
@@ -118,18 +126,18 @@ function transform(commands, scale = 1, tx = 0, ty = 0) {
   return commands.map(([op, ...values]) => [op, ...values.map((n, i) => n * scale + (i % 2 ? ty : tx))]);
 }
 
-function bounds(paths) {
-  let x0 = Infinity;
-  let x1 = -Infinity;
+function bounds(paths, axis = 0) {
+  let min = Infinity;
+  let max = -Infinity;
   for (const path of paths) {
     for (const [, ...points] of path) {
-      for (let i = 0; i < points.length; i += 2) {
-        x0 = Math.min(x0, points[i]);
-        x1 = Math.max(x1, points[i]);
+      for (let i = axis; i < points.length; i += 2) {
+        min = Math.min(min, points[i]);
+        max = Math.max(max, points[i]);
       }
     }
   }
-  return Number.isFinite(x0) ? [x0, x1] : [0, 0];
+  return Number.isFinite(min) ? [min, max] : [0, 0];
 }
 
 function fontCommands(path) {
@@ -337,6 +345,73 @@ function diagramSign(state, lettering) {
     widened: requested > 0 && requested < width };
 }
 
+function exitOnlySign(state, lettering) {
+  const { width: nominalWidth, height: nominalHeight } = templates.exitOnly.standard;
+  const width = Number(state.panelWidth) || nominalWidth;
+  const height = Number(state.panelHeight) || nominalHeight;
+  const scale = Math.min(height, width);
+  const radius = scale * .125;
+  const border = scale * .022;
+  const outline = roundedRectangle(0, 0, width, height, radius);
+  const bandHeight = height * Math.max(.17, Math.min(.42, (Number(state.bandPercent) || 29) / 100));
+  const bandY = height - bandHeight;
+  const inset = scale * .043;
+  const bandBottom = height - inset;
+  const bandRadius = Math.min(radius - inset, (bandBottom - bandY) * .43);
+  const right = width - inset;
+  const paths = [
+    { material: 'green', path: outline, depth: 0 },
+    { material: 'white', path: [...outline, ...roundedRectangle(border, border, width - 2 * border, height - 2 * border, radius - border)] },
+    { material: state.bandColor === 'yellow' ? 'yellow' : 'amber', path: [
+      ['M', inset, bandY], ['L', right, bandY], ['L', right, bandBottom - bandRadius],
+      ['Q', right, bandBottom, right - bandRadius, bandBottom], ['L', inset + bandRadius, bandBottom],
+      ['Q', inset, bandBottom, inset, bandBottom - bandRadius], ['Z'],
+    ] },
+  ];
+  const addLegend = (label, cap, baseline, limit, series, position) => {
+    const letters = center(textPath(lettering, label, cap, 0, series === 'small' ? .14 : .18, series));
+    const [left, right] = bounds(letters);
+    const naturalWidth = right - left || 1;
+    const fit = Math.min(1, width * limit / naturalWidth);
+    if (!position || !letters.length) {
+      for (const path of letters) paths.push({ material: 'white', path: transform(path, fit, width / 2, baseline) });
+      return;
+    }
+    const [top, bottom] = bounds(letters, 1);
+    const yScale = Math.max(.68, Math.min(1.38, height * position.height / (bottom - top || 1)));
+    const xCenter = width * (position.x + position.width / 2);
+    const available = Math.max(width * .10, 2 * (Math.min(xCenter, width - xCenter) - inset));
+    const measured = label === position.text ? width * position.width / naturalWidth : yScale;
+    const xScale = Math.min(available / naturalWidth, Math.max(yScale * .78, Math.min(yScale * 1.32, measured)));
+    const bottomY = Math.min(height * (position.y + position.height), bandY - scale * .045);
+    for (const shape of letters) {
+      const path = shape.map(([op, ...values]) => [op, ...values.map((value, i) => i % 2
+        ? bottomY + (value - bottom) * yScale : xCenter + value * xScale)]);
+      paths.push({ material: 'white', path });
+    }
+  };
+  const exampleDestination = state.destination === 'Memorial Dr' && { x: .078, y: .17, width: .844, height: .17, text: state.destination };
+  const exampleDistance = state.distance === '300' && state.unit === 'm' && state.compactUnit
+    && { x: .35, y: .47, width: .314, height: .135, text: '300m' };
+  addLegend(state.destination, bandY * .225, bandY * .475, .845, 'dest', state.destinationPosition || exampleDestination);
+  addLegend(state.distance ? `${state.distance}${state.compactUnit ? '' : ' '}${state.unit}` : '',
+    bandY * .184, bandY * .85, .55, 'small', state.distancePosition || exampleDistance);
+
+  const bandFace = bandBottom - bandY;
+  lettering.add('drawing');
+  for (const [part, x, y, w, h] of [
+    ['exit', .108, .30, .233, .56], ['arrow', .410, .105, .150, .83], ['only', .613, .287, .290, .58],
+  ]) {
+    for (const [fillRule, shape] of exitOnlyArtwork[part]) {
+      const path = shape.map(([op, ...values]) => [op, ...values.map((value, i) =>
+        i % 2 ? bandY + (y + value * h) * bandFace : (x + value * w) * width)]);
+      paths.push({ material: 'black', path, fillRule });
+    }
+  }
+  return { width, height, panelHeight: height, border, radius, paths, panels: [[0, 0, width, height, radius, outline]],
+    title: 'Alberta IF-1(C) single-lane advance guide sign', drawings: ['IF-1(C)', 'IX-50(A)'] };
+}
+
 export const arrowDirections = Object.keys(scaledArrows.directions);
 
 export function arrowVertices(direction) {
@@ -502,7 +577,7 @@ function adaptiveSign(state, lettering) {
 
 export function makeSign(state) {
   const lettering = new Set();
-  const draw = { adaptive: adaptiveSign, diagram: diagramSign, distance: distanceSign, source: sourceDrawing };
+  const draw = { adaptive: adaptiveSign, diagram: diagramSign, distance: distanceSign, exitOnly: exitOnlySign, source: sourceDrawing };
   const sign = (draw[state.template] || catalogueSign)(state, lettering);
   const area = sign.panels.reduce((sum, [, , w, h, radius = sign.panelRadius || 0, outline]) => {
     if (!outline) return sum + w * h - (4 - Math.PI) * radius * radius;

@@ -381,7 +381,7 @@ def build(cache, output):
                             extra['svg'] = native_svg[filename.stem.upper()]
                         artwork(item, filename.stem, model, box, doc[0], resource, kind, extra)
 
-    for code, templates in {'IA-4': ['distance'], 'IA-101': ['a1', 'a2', 'a3'], 'IF-6': ['diagram']}.items():
+    for code, templates in {'IA-4': ['distance'], 'IA-101': ['a1', 'a2', 'a3'], 'IF-1': ['exitOnly'], 'IF-6': ['diagram']}.items():
         if code in entries:
             entries[code]['templates'] = templates
     if 'RB-1' in entries:

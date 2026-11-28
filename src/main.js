@@ -71,6 +71,7 @@ const isDiagram = () => state().template === 'diagram';
 const hasSign = () => mode === 'design' || Boolean(photo.result);
 const showsSign = () => mode === 'design' || Boolean(photo.result && photo.view === 'reconstruction');
 const showsModel = () => presentation === 'model' && showsSign();
+const drawingCode = (key) => (['a1', 'a2', 'a3'].includes(key) ? 'IA-101-' : '') + templates[key].code;
 
 function thumbnail(key) {
   const sign = makeSign(defaultsFor(key));
@@ -83,7 +84,7 @@ function templateList() {
     <div class="template-list">
       ${Object.entries(templates).map(([key, template]) => `<button class="template-card ${state().template === key ? 'selected' : ''}" data-template="${key}" aria-pressed="${state().template === key}">
         <span class="template-thumb">${thumbnail(key)}</span>
-        <span class="template-text"><span class="code">${key === 'diagram' ? 'IF-6 · PHOTO STUDY' : key === 'distance' ? 'IA-4' : 'IA-101 / ' + template.code}</span><strong>${template.title}</strong></span>
+        <span class="template-text"><span class="code">${key === 'diagram' ? 'IF-6 · PHOTO STUDY' : drawingCode(key)}</span><strong>${template.title}</strong></span>
         ${state().template === key ? `<span class="template-check">${icon('check', 12)}</span>` : ''}
       </button>`).join('')}
     </div>
@@ -94,7 +95,7 @@ function templateList() {
 
 function photoPanel() {
   const templatesWithOCR = Object.entries(templates).filter(([key]) => key !== 'distance');
-  const types = options([['auto', 'Auto-detect layout'], ['adaptive', 'Follow photo layout'], ['assembly', 'Route-marker assembly'], ...templatesWithOCR.map(([key,t]) => [key, (key === 'diagram' ? 'IF-6' : 'IA-101 ' + t.code) + ' · ' + t.title])], photo.type);
+  const types = options([['auto', 'Auto-detect layout'], ['adaptive', 'Follow photo layout'], ['assembly', 'Route-marker assembly'], ...templatesWithOCR.map(([key,t]) => [key, `${drawingCode(key)} · ${t.title}`])], photo.type);
   return `<section class="sidebar panel photo-panel" aria-labelledby="photo-title">
     <div class="panel-heading"><div class="heading-icon">${icon('camera', 17)}</div><div><h2 id="photo-title">Source photo</h2><p>Upload a guide sign image</p></div></div>
     <div class="photo-side">
@@ -106,9 +107,10 @@ function photoPanel() {
       </label>
       <input class="visually-hidden" id="photo-file" type="file" accept="image/jpeg,image/png,image/webp,image/avif,image/heic">
       ${photo.image && photo.candidates.length > 1 ? `<label class="field">Detected selection<span class="select"><select id="photo-panel">${options(photo.candidates.map((_, i) => {
+        if (photo.exitOnly && i === 0) return ['0', 'Sign with exit strip'];
         if (photo.assembly && i === 0) return ['0', 'Whole assembly'];
         if (photo.stacked && i === 1) return ['1', 'Lower two stacks'];
-        return [String(i), `Panel ${i + 1 - Number(photo.assembly) - Number(photo.stacked)}`];
+        return [String(i), `Panel ${i + 1 - Number(photo.assembly) - Number(photo.stacked) - Number(photo.exitOnly)}`];
       }), String(photo.candidate))}</select>${icon('chevron', 14)}</span></label>` : ''}
       <label class="field">Template match<span class="select"><select id="photo-type">${types}</select>${icon('chevron', 14)}</span></label>
       <button class="plain-button full" data-action="example">${icon('image', 16)} Load Exit 243 example</button>
@@ -190,14 +192,15 @@ function adaptiveSettings() {
 function configPanel() {
   const key = state().template;
   const diagram = isDiagram();
-  const hasRoute = key !== 'a3';
+  const exitOnly = key === 'exitOnly';
+  const hasRoute = key !== 'a3' && !exitOnly;
   const hasDirection = key === 'a2' || diagram;
   const directions = [['', 'None'], ...['NORTH', 'SOUTH', 'EAST', 'WEST', 'NORD', 'SUD', 'EST', 'OUEST'].map((s) => [s, s[0] + s.slice(1).toLowerCase()])];
   return `<aside class="panel settings" aria-labelledby="settings-title">
     <div class="panel-heading settings-heading"><div class="heading-icon">${icon('layers', 17)}</div><h2 id="settings-title">Sign settings</h2>${hasSign() ? `<button class="icon-button reset-button" data-action="reset" title="Reset sign settings" aria-label="Reset sign settings">${icon('reset', 17)}</button>` : ''}</div>
     ${hasSign() ? `<div class="settings-content">
       <div class="section-label">Panel</div>
-      ${key === 'source' ? productionSettings() : key === 'distance' ? distanceSettings() : key === 'adaptive' ? adaptiveSettings() : `${diagram ? `<div class="field-row">${numberField('Panel width', 'panelWidth', 'Auto', 1000, 18000)}${numberField('Panel height', 'panelHeight', '2000', 400, 5000)}</div>`
+      ${key === 'source' ? productionSettings() : key === 'distance' ? distanceSettings() : key === 'adaptive' ? adaptiveSettings() : `${diagram || exitOnly ? `<div class="field-row">${numberField('Panel width', 'panelWidth', exitOnly ? '4500' : 'Auto', 1000, 18000)}${numberField('Panel height', 'panelHeight', exitOnly ? '2490' : '2000', 400, 5000)}</div>`
         : `${selectField('Roadway size', 'size', [['standard', 'Divided highway / interchange'], ['compact', 'All other roadways']])}${numberField('Panel width', 'panelWidth', 'Auto', 300, 18000)}`}
       <div class="settings-divider"></div>
       <div class="section-label">Sign legend</div>
@@ -211,6 +214,9 @@ function configPanel() {
       ${key === 'a1' ? textField('Second destination', 'secondary', 'maxlength="46" autocomplete="off"') : ''}
       ${diagram ? `${textField('Right destination', 'secondary', 'maxlength="46" autocomplete="off"')}${textField('Additional right line', 'tertiary', 'maxlength="46" autocomplete="off"')}` : ''}
       <div class="field-row distance-row">${textField('Distance', 'distance', 'inputmode="decimal" maxlength="7"')}${selectField('Units', 'unit', [['km', 'km'], ['m', 'm']])}</div>
+      ${exitOnly ? `<div class="settings-divider"></div><div class="section-label">Exit strip · IX-50(A)</div>
+        <div class="field-row">${selectField('Strip color', 'bandColor', [['amber', 'Photo amber'], ['yellow', 'Catalogue yellow']])}
+        <label class="field">Strip height (%)<input type="number" data-field="bandPercent" min="17" max="42" step="1" value="${escape(state().bandPercent)}"></label></div>` : ''}
       ${diagram ? `<div class="field-row">${textField('Exit number', 'exit', 'maxlength="4"')}${selectField('Exit tab side', 'exitSide', [['right','Right'],['left','Left']])}</div>
       ${selectField('Arrow', 'arrow', [
         ['split', 'Photo split'],
@@ -449,6 +455,7 @@ function updateSign() {
     : fitted ? 'Long lettering was reduced to fit the photo-derived layout.'
     : photoDerived ? 'IF-6 photo study · panel size and spacing are estimated.'
     : singleArtwork ? 'Government of Alberta catalogue artwork · dimensions in millimetres.'
+    : state().template === 'exitOnly' ? 'IF-1(C) layout with IX-50(A) vectors · proportions based on the Memorial Dr photo. Default dimensions are estimated.'
     : state().template === 'distance' ? 'IA-4 catalogue layout · dimensions in millimetres.'
     : 'IA-101 catalogue geometry · dimensions in millimetres.';
   const previewNote = document.querySelector('#preview-note');
@@ -633,8 +640,9 @@ async function loadPhoto(file) {
     if (token !== photo.token) return URL.revokeObjectURL(image.src);
     if (photo.image) URL.revokeObjectURL(photo.image.src);
     const target = engine.findPanel(image);
-    Object.assign(photo, { image, corners: target.corners.slice(), candidates: target.candidates, assembly: target.assembly, stacked: Boolean(target.stacked), candidate: 0, name: file.name, result: null, view: 'source',
-      status: target.assembly ? 'Route marker assembly detected. Adjust the frame to choose the plaques.'
+    Object.assign(photo, { image, corners: target.corners.slice(), candidates: target.candidates, assembly: Boolean(target.assembly), stacked: Boolean(target.stacked), exitOnly: Boolean(target.exitOnly), candidate: 0, name: file.name, result: null, view: 'source',
+      status: target.exitOnly ? 'Sign and exit strip detected. Keep both inside the frame.'
+        : target.assembly ? 'Route marker assembly detected. Adjust the frame to choose the plaques.'
         : target.automatic ? 'Panel detected. Adjust the frame to select the sign.'
         : 'Frame the main sign face. Leave separate exit tabs outside the frame.' });
     if (mode === 'photo') render();
@@ -679,6 +687,8 @@ async function analyze() {
     photo.status = template === 'adaptive'
       ? values.columns ? 'Class IB route assembly · standard-size plaques. Verify the legends and installed dimensions.'
         : 'Photo layout · compare the text and symbols with the source. Panel size is estimated.'
+      : template === 'exitOnly'
+      ? `IF-1(C) layout · IX-50(A) strip. ${review.length ? `Review OCR: ${review.join(', ')}. ` : ''}Panel size is estimated.`
       : review.length
       ? `Review OCR: ${review.join(', ')}. Width is estimated from the photo.`
       : 'Review the recognized legend and estimated width before exporting.';
@@ -736,8 +746,7 @@ app.addEventListener('click', (event) => {
   if (action === 'example') return loadExample();
   if (action.startsWith('export-')) {
     const suffix = state().template === 'source' ? state().variant.key
-      : state().template === 'adaptive' ? 'photo-sign'
-      : state().template === 'distance' ? 'IA-4' : state().template === 'diagram' ? 'IF-6' : `IA-101-${templates[state().template].code}`;
+      : state().template === 'adaptive' ? 'photo-sign' : state().template === 'exitOnly' ? 'IF-1-C' : drawingCode(state().template);
     const name = `alberta-${suffix}`;
     if (action === 'export-obj') return download(objZip(currentSign, name, modelSettings), name + '.zip', 'application/zip');
     const outline = action === 'export-linework';
@@ -778,7 +787,8 @@ app.addEventListener('click', (event) => {
   }
   if (action === 'reset') {
     sessions[mode] = state().template === 'source' ? { ...state(), route: state().artwork.routeField?.default || '', thickness: '', substrate: '' }
-      : state().template === 'adaptive' ? rebuildSettings(photo.result) : defaultsFor(state().template);
+      : mode === 'photo' && ['adaptive', 'exitOnly'].includes(state().template) && photo.result.template
+      ? rebuildSettings(photo.result) : defaultsFor(state().template);
     if (mode === 'photo' && photo.result?.template) photo.status = 'Reconstruction settings restored.';
   }
   if (action === 'source' || action === 'rectified' || action === 'reconstruction') photo.view = action;

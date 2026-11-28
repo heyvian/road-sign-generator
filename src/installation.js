@@ -19,7 +19,7 @@ export const installationMaterials = {
 };
 
 export function signSubstrate(sign, state, area) {
-  const overhead = state.template === 'diagram';
+  const overhead = state.template === 'diagram' || state.template === 'exitOnly';
   const extruded = overhead || (area > 1 && (sign.width > 2438 || sign.panelHeight > 1219));
   const name = state.substrate || (state.columns ? 'aluminum' : extruded ? 'extruded' : area > 1 ? 'hdo19' : 'aluminum');
   const gauges = { aluminum: 2, hdo13: 12.7, hdo19: 19.05, extruded: 2 };

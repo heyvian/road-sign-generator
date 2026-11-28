@@ -1,4 +1,5 @@
 import '@fontsource-variable/manrope';
+import '@fontsource/archivo-black/latin-400.css';
 import '@fontsource/ibm-plex-mono/400.css';
 import '@fontsource/ibm-plex-mono/500.css';
 import './style.css';
@@ -6,7 +7,6 @@ import { clearviewSeries, defaultsFor, importClearview, installedClearview, load
 import { installationDrawings, mountingProfiles, resolveMount } from './installation.js';
 
 const icons = {
-  logo: '<rect x="4.9" y="4.9" width="14.2" height="14.2" rx="2.6" transform="rotate(45 12 12)"/><path d="M9 15V9h6m0 0-6 6m6-6v4"/>',
   book: '<path d="M4 19V5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0 0 4h13M8 7h7m-7 4h7"/>',
   grid: '<rect x="3.5" y="3.5" width="6" height="6" rx="1"/><rect x="14.5" y="3.5" width="6" height="6" rx="1"/><rect x="3.5" y="14.5" width="6" height="6" rx="1"/><rect x="14.5" y="14.5" width="6" height="6" rx="1"/>',
   camera: '<path d="M4 6h4l2-3h4l2 3h4a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2Z"/><circle cx="12" cy="13" r="4"/>',
@@ -296,7 +296,10 @@ function stageMarkup() {
 function render() {
   closeViewer();
   app.innerHTML = `<header class="site-header">
-    <a class="brand" href="./" aria-label="Sign Studio home"><span class="brand-icon">${icon('logo', 25)}</span><span>Sign Studio<span class="brand-country">ALBERTA</span></span></a>
+    <a class="brand" href="./" aria-label="Dr. FixBoi®’s Alberta Sign Studio home">
+      <img class="brand-icon" src="${import.meta.env.BASE_URL}fixboi-sign.svg" width="40" height="40" alt="">
+      <span><span class="brand-wordmark">Dr. FixBoi<sup>®</sup>’s</span><span class="brand-title">Alberta Sign Studio</span></span>
+    </a>
     <div class="header-links">
       <button class="reference-button" data-action="catalogue" aria-label="Sign catalogue">${icon('grid', 16)} <span>Sign catalogue</span></button>
       <button class="reference-button" data-action="references" aria-label="Reference library">${icon('book', 16)} <span>Reference library</span></button>
@@ -313,7 +316,7 @@ function render() {
       ${stageMarkup()}
       ${configPanel()}
     </div>
-    <footer class="site-footer"><span>Alberta Sign Studio</span>${releaseLabel()}</footer>
+    <footer class="site-footer"><span>Dr. FixBoi®’s Alberta Sign Studio</span>${releaseLabel()}</footer>
   </main>
   <dialog id="dialog" aria-labelledby="dialog-title"></dialog><div id="toast" role="status"></div>`;
   updateSign();

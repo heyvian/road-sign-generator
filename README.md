@@ -1,4 +1,4 @@
-# Alberta Sign Studio
+# Dr. FixBoi®’s Alberta Sign Studio
 
 Design orthographic Alberta guide signs or reconstruct them from photos. Run the app with Node.js 24.
 

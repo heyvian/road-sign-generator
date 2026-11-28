@@ -3,6 +3,7 @@ import '@fontsource/ibm-plex-mono/400.css';
 import '@fontsource/ibm-plex-mono/500.css';
 import './style.css';
 import { clearviewSeries, defaultsFor, importClearview, installedClearview, loadFont, makeSign, objZip, routeAssemblyDimensions, svgBody, svgFile, templates } from './sign.js';
+import { installationDrawings, mountingProfiles, resolveMount } from './installation.js';
 
 const icons = {
   logo: '<rect x="4.9" y="4.9" width="14.2" height="14.2" rx="2.6" transform="rotate(45 12 12)"/><path d="M9 15V9h6m0 0-6 6m6-6v4"/>',
@@ -57,6 +58,11 @@ let drawing = 'color';
 let zoom = 1;
 let showGrid = true;
 let showDimensions = true;
+let presentation = 'sheet';
+const modelSettings = { include: false, profile: 'auto', clearance: '', section: 'light', foundations: false };
+let viewer;
+let viewerHost;
+let viewerFrame;
 let currentSign;
 let noticeTimer;
 
@@ -64,6 +70,7 @@ const state = () => sessions[mode];
 const isDiagram = () => state().template === 'diagram';
 const hasSign = () => mode === 'design' || Boolean(photo.result);
 const showsSign = () => mode === 'design' || Boolean(photo.result && photo.view === 'reconstruction');
+const showsModel = () => presentation === 'model' && showsSign();
 
 function thumbnail(key) {
   const sign = makeSign(defaultsFor(key));
@@ -212,7 +219,9 @@ function configPanel() {
         ['straight', 'Straight'],
         ['none', 'None'],
       ])}` : ''}`}
-      ${key !== 'source' || state().artwork.outline ? `<details class="advanced"><summary>3D panel thickness ${icon('chevron',14)}</summary>${numberField('Backing depth', 'thickness', '3', 0.1, 150, 0.1)}</details>` : ''}
+      ${key !== 'source' || state().artwork.outline ? `<details class="advanced"><summary>3D panel construction ${icon('chevron',14)}</summary>
+        ${selectField('Substrate', 'substrate', [['','Catalogue type'],['aluminum','Flat aluminum · 2 mm'],['hdo13','HDO plywood · 12.7 mm'],['hdo19','HDO plywood · 19.05 mm'],['extruded','Extruded aluminum']])}
+        ${numberField('Backing depth', 'thickness', 'From substrate', 0.1, 150, 0.05)}</details>` : ''}
     </div>` : '<p class="settings-empty">Analyze a photo or load the example to edit the sign.</p>'}
     <div class="settings-footer">
       <button type="button" class="plain-button full lettering-button" data-action="lettering">${icon('type',16)} Sign lettering ${icon('right',14)}</button>
@@ -257,7 +266,7 @@ function stageMarkup() {
             ${photo.image ? `<button data-action="source" aria-pressed="${photo.view === 'source'}">Source</button>` : ''}
             ${photo.result?.rectified ? `<button data-action="rectified" aria-pressed="${photo.view === 'rectified'}">Rectified</button>` : ''}
             ${photo.result ? `<button data-action="reconstruction" aria-pressed="${photo.view === 'reconstruction'}">Rebuild</button>` : ''}</div>` : '')
-          : `<div class="segmented" aria-label="Preview appearance"><button data-action="color" aria-pressed="${drawing === 'color'}">Color</button><button data-action="outline" aria-pressed="${drawing === 'outline'}">Linework</button></div>
+          : `${showsModel() ? '' : `<div class="segmented" aria-label="Preview appearance"><button data-action="color" aria-pressed="${drawing === 'color'}">Color</button><button data-action="outline" aria-pressed="${drawing === 'outline'}">Linework</button></div>`}
         <button class="icon-button grid-button ${showGrid ? 'on' : ''}" data-action="grid" aria-pressed="${showGrid}" title="Toggle canvas grid" aria-label="Toggle canvas grid">${icon('grid', 16)}</button>`}
       </div>
     </div>
@@ -265,21 +274,27 @@ function stageMarkup() {
       <div id="artboard"></div>
     </div>
     <div class="art-controls" ${showsSign() ? '' : 'hidden'}>
-      <button class="plain-button dimension-toggle" aria-pressed="${showDimensions}" data-action="dimensions">${icon('ruler', 16)} Dimensions</button>
+      <div class="art-modes"><div class="segmented" aria-label="Preview format">
+        <button data-action="sheet-view" aria-pressed="${presentation === 'sheet'}">2D</button>
+        <button data-action="model-view" aria-pressed="${presentation === 'model'}">3D model</button>
+      </div>
+      ${showsModel() ? '' : `<button class="plain-button dimension-toggle" aria-label="Dimensions" aria-pressed="${showDimensions}" data-action="dimensions">${icon('ruler', 16)} <span>Dimensions</span></button>`}</div>
       <div class="zoom-controls">
         <button class="icon-button" data-action="zoom-out" aria-label="Zoom out">${icon('minus', 15)}</button>
-        <span id="zoom-value" class="mono">${Math.round(zoom * 100)}%</span>
+        ${showsModel() ? '' : `<span id="zoom-value" class="mono">${Math.round(zoom * 100)}%</span>`}
         <button class="icon-button" data-action="zoom-in" aria-label="Zoom in">${icon('plus', 15)}</button>
         <span class="control-rule"></span>
         <button class="icon-button" data-action="fit" aria-label="Fit to canvas" title="Fit to canvas">${icon('fit', 16)}</button>
       </div>
     </div>
+    ${showsModel() ? '<div id="model-options" class="model-options"></div>' : ''}
     <div class="specs" id="specs"></div>
     <div class="preview-note" id="preview-note"></div>
   </section>`;
 }
 
 function render() {
+  closeViewer();
   app.innerHTML = `<header class="site-header">
     <a class="brand" href="./" aria-label="Sign Studio home"><span class="brand-icon">${icon('logo', 25)}</span><span>Sign Studio<span class="brand-country">ALBERTA</span></span></a>
     <div class="header-links">
@@ -316,6 +331,9 @@ function renderArt(sign) {
   frameDrag = null;
   const area = document.querySelector('#artboard');
   const workArea = document.querySelector('#work-area');
+  workArea.classList.toggle('model-stage', showsModel());
+  if (showsModel()) return renderModel(area);
+  closeViewer();
   if (mode === 'photo' && photo.view === 'source' && photo.image) {
     area.innerHTML = `<div class="photo-stage">
       <div class="photo-frame" id="photo-frame">
@@ -345,9 +363,74 @@ function renderArt(sign) {
   }
 }
 
+function closeViewer() {
+  cancelAnimationFrame(viewerFrame);
+  viewer?.dispose();
+  viewer = null;
+  viewerHost = null;
+}
+
+function queueModel() {
+  cancelAnimationFrame(viewerFrame);
+  if (!viewer) return;
+  viewerFrame = requestAnimationFrame(() => {
+    try {
+      viewer.setSign(currentSign, modelSettings);
+      viewer.setGrid(showGrid);
+    } catch {
+      viewer.dispose();
+      viewer = null;
+      viewerHost.innerHTML = '<p role="status">The 3D model could not be displayed. OBJ export is available.</p>';
+    }
+  });
+}
+
+async function renderModel(area) {
+  if (viewerHost) return queueModel();
+  area.innerHTML = '<div class="model-host"><p role="status">Loading 3D model…</p></div>';
+  const host = area.firstElementChild;
+  viewerHost = host;
+  try {
+    const { createViewer } = await import('./viewer.js');
+    if (!host.isConnected || viewerHost !== host) return;
+    viewer = createViewer(host);
+    queueModel();
+  } catch {
+    if (viewerHost !== host) return;
+    host.innerHTML = '<p role="status">The 3D viewer needs WebGL. OBJ export is available.</p>';
+  }
+}
+
+function supportSettings(sign) {
+  if (!sign.panels.length) return '<p class="model-source">This drawing is a planar symbol.</p>';
+  const key = resolveMount(sign, modelSettings.profile);
+  const profile = mountingProfiles[key];
+  return `<label class="model-toggle"><input type="checkbox" data-model-option="include" ${modelSettings.include ? 'checked' : ''}> Include structure and attachments</label>
+    ${modelSettings.include ? `<div class="model-fields">
+      <label class="field">Support type<select data-model-option="profile" aria-label="Support type">
+        ${options([['auto',`Auto · ${mountingProfiles[resolveMount(sign)].title}`], ...Object.entries(mountingProfiles).map(([id, option]) => [id, option.title])], modelSettings.profile)}
+      </select></label>
+      ${key !== 'overhead' ? `<label class="field">Clearance below sign (mm)<input data-model-option="clearance" type="number"
+        min="500" max="5000" step="1" placeholder="${key === 'steel' ? '2200' : '2000'}" value="${escape(modelSettings.clearance)}"></label>` : ''}
+      ${key === 'steel' ? `<label class="field">Steel section<select data-model-option="section" aria-label="Steel section">
+        ${options([['light','W150 × 14'],['heavy','W200 × 27']], modelSettings.section)}</select></label>` : ''}
+    </div>
+    ${key !== 'overhead' ? `<label class="model-toggle"><input type="checkbox" data-model-option="foundations" ${modelSettings.foundations ? 'checked' : ''}> Include below-grade components</label>` : ''}
+    <p class="model-source">${profile.detail} ${profile.pages.map(([code, page]) =>
+      `<a href="${installationDrawings}#page=${page}" target="_blank" rel="noopener">${code}</a>`).join(' · ')}</p>` : ''}`;
+}
+
+function updateModelOptions() {
+  const panel = document.querySelector('#model-options');
+  if (panel) panel.innerHTML = `<div class="model-orientation"><div class="segmented" aria-label="3D camera view">
+    <button data-action="orbit-model">Orbit</button><button data-action="front-model">Front</button><button data-action="rear-model">Back</button>
+  </div><span class="model-source">Drag to orbit · Scroll to zoom</span></div>${supportSettings(currentSign)}`;
+}
+
 function updateSign() {
   currentSign = makeSign(state());
   renderArt(currentSign);
+  updateModelOptions();
   const { width, panelHeight, border, radius, photoDerived, widened, fitted } = currentSign;
   const singleArtwork = state().template === 'source';
   const metrics = singleArtwork
@@ -368,9 +451,10 @@ function updateSign() {
   const previewNote = document.querySelector('#preview-note');
   previewNote.hidden = !showsSign() && !photo.status;
   previewNote.innerHTML = `<span>${icon('info',14)} <span>${escape(note)}</span></span>
-    ${mode === 'photo' && showsSign() ? `<div class="segmented" aria-label="Rebuild appearance"><button data-action="color" aria-pressed="${drawing === 'color'}">Color</button><button data-action="outline" aria-pressed="${drawing === 'outline'}">Linework</button></div>` : ''}`;
+    ${mode === 'photo' && showsSign() && !showsModel() ? `<div class="segmented" aria-label="Rebuild appearance"><button data-action="color" aria-pressed="${drawing === 'color'}">Color</button><button data-action="outline" aria-pressed="${drawing === 'outline'}">Linework</button></div>` : ''}`;
   document.querySelector('#lettering-summary').textContent = hasSign() ? letteringSummary(currentSign) : fontStatus();
-  document.querySelector('#zoom-value').textContent = `${Math.round(zoom * 100)}%`;
+  const zoomLabel = document.querySelector('#zoom-value');
+  if (zoomLabel) zoomLabel.textContent = `${Math.round(zoom * 100)}%`;
 }
 
 function dialog(title, body) {
@@ -433,6 +517,7 @@ function referenceDialog() {
     <ul class="catalogue-links">${catalogueLinks.map(([code, title, slug]) => `<li><a href="https://open.alberta.ca/publications/traffic-sign-catalogue-${slug}" target="_blank" rel="noopener"><span>${code}</span> ${title} ${icon('external',14)}</a></li>`).join('')}</ul>
     <a class="dialog-option" href="https://open.alberta.ca/dataset/6cc3ee8b-8df6-4e7e-8746-e2879519f4b7/resource/fbd3f796-6baa-4050-acfd-d3263c2f73fb/download/class-ib-scaled-drawings.zip"><span>${icon('download',20)}</span><div><strong>Class IB scaled drawings</strong><small>Production PDFs and SVGs · ZIP</small></div>${icon('download',16)}</a>
     <a class="dialog-option" href="https://open.alberta.ca/publications/highway-guide-and-information-sign-manual" target="_blank" rel="noopener"><span>${icon('book',20)}</span><div><strong>Complete Highway Guide and Information Sign Manual</strong><small>See §A4.4 for route marker assemblies</small></div>${icon('external',16)}</a>
+    <a class="dialog-option" href="${installationDrawings}" target="_blank" rel="noopener"><span>${icon('book',20)}</span><div><strong>Typical Signage Drawings</strong><small>Posts, bases, stiffeners and attachment details</small></div>${icon('external',16)}</a>
     <a class="dialog-option" href="${import.meta.env.BASE_URL}ia-101.pdf" target="_blank" rel="noopener"><span>${icon('file',20)}</span><div><strong>IA-101 Advance Junction Sign</strong><small>Traffic Sign Catalogue · January 2026</small></div>${icon('external',16)}</a>
     <a class="dialog-option" href="${import.meta.env.BASE_URL}alberta-guide-excerpts.pdf" target="_blank" rel="noopener"><span>${icon('file',20)}</span><div><strong>Guide manual excerpts</strong><small>Lettering, arrows, shields and IF-6 · September 2026</small></div>${icon('external',16)}</a>`);
 }
@@ -503,11 +588,15 @@ function exportsDialog() {
     return;
   }
   const description = currentSign.source && !currentSign.panels.length ? 'symbol artwork' : state().columns ? 'overall assembly' : 'main panel';
+  const support = currentSign.panels.length ? mountingProfiles[resolveMount(currentSign, modelSettings.profile)].title : '';
   dialog('Export sign', `<p class="dialog-intro">${format(currentSign.width)} × ${format(currentSign.panelHeight)} mm ${description}</p>
     <p class="dialog-intro">${escape(letteringSummary(currentSign))}</p>
     ${currentSign.drawings?.length ? `<p class="dialog-intro">Catalogue drawings used · ${escape(currentSign.drawings.join(', '))}</p>` : ''}
     <button class="dialog-option" data-action="export-svg"><span>${icon('file',20)}</span><div><strong>Color SVG</strong><small>Editable, filled vector paths in millimetres</small></div>${icon('download',16)}</button>
     <button class="dialog-option" data-action="export-linework"><span>${icon('layers',20)}</span><div><strong>Linework SVG</strong><small>Orthographic outlines with no fills</small></div>${icon('download',16)}</button>
+    ${support ? `<label class="model-toggle export-mount"><input id="export-include-mount" type="checkbox"
+      ${modelSettings.include ? 'checked' : ''}> Include structure and attachments in OBJ</label>
+      <p class="model-source">${escape(support)}</p>` : ''}
     <button class="dialog-option" data-action="export-obj"><span>${icon('box',20)}</span><div><strong>OBJ + MTL</strong><small>ZIP containing metre-scale mesh and material files</small></div>${icon('download',16)}</button>`);
 }
 
@@ -625,6 +714,16 @@ app.addEventListener('click', (event) => {
     return;
   }
   const action = button.dataset.action;
+  if (action === 'sheet-view' || action === 'model-view') {
+    presentation = action === 'model-view' ? 'model' : 'sheet';
+    render();
+    document.querySelector(`[data-action="${action}"]`)?.focus();
+    return;
+  }
+  if (action === 'orbit-model' || action === 'front-model' || action === 'rear-model') {
+    viewer?.reset(action === 'orbit-model' ? 'model' : action.split('-')[0]);
+    return;
+  }
   if (action === 'references') return referenceDialog();
   if (action === 'catalogue') return openCatalogue(button.dataset.class);
   if (action === 'lettering') return letteringDialog();
@@ -637,16 +736,29 @@ app.addEventListener('click', (event) => {
       : state().template === 'adaptive' ? 'photo-sign'
       : state().template === 'distance' ? 'IA-4' : state().template === 'diagram' ? 'IF-6' : `IA-101-${templates[state().template].code}`;
     const name = `alberta-${suffix}`;
-    if (action === 'export-obj') return download(objZip(currentSign, name), name + '.zip', 'application/zip');
+    if (action === 'export-obj') return download(objZip(currentSign, name, modelSettings), name + '.zip', 'application/zip');
     const outline = action === 'export-linework';
     return download(svgFile(currentSign, outline), name + (outline ? '-linework.svg' : '.svg'), 'image/svg+xml');
   }
   if (action === 'zoom-in' || action === 'zoom-out' || action === 'fit') {
+    if (showsModel()) {
+      if (action === 'fit') viewer?.reset();
+      else viewer?.zoom(action === 'zoom-in' ? 1.2 : 1 / 1.2);
+      return;
+    }
     zoom = action === 'fit' ? 1 : Math.max(0.5, Math.min(2.5, zoom + (action === 'zoom-in' ? 0.15 : -0.15)));
     return updateSign();
   }
   if (action === 'color' || action === 'outline') drawing = action;
-  if (action === 'grid') showGrid = !showGrid;
+  if (action === 'grid') {
+    showGrid = !showGrid;
+    if (showsModel()) {
+      button.classList.toggle('on', showGrid);
+      button.setAttribute('aria-pressed', String(showGrid));
+      viewer?.setGrid(showGrid);
+      return;
+    }
+  }
   if (action === 'dimensions') showDimensions = !showDimensions;
   if (['add-legend','add-arrow','add-shield'].includes(action)) {
     const text = action === 'add-legend';
@@ -662,7 +774,7 @@ app.addEventListener('click', (event) => {
     return;
   }
   if (action === 'reset') {
-    sessions[mode] = state().template === 'source' ? { ...state(), route: state().artwork.routeField?.default || '', thickness: 3 }
+    sessions[mode] = state().template === 'source' ? { ...state(), route: state().artwork.routeField?.default || '', thickness: '', substrate: '' }
       : state().template === 'adaptive' ? rebuildSettings(photo.result) : defaultsFor(state().template);
     if (mode === 'photo' && photo.result?.template) photo.status = 'Reconstruction settings restored.';
   }
@@ -672,6 +784,25 @@ app.addEventListener('click', (event) => {
 
 app.addEventListener('change', (event) => {
   const input = event.target;
+  if (input.id === 'export-include-mount') {
+    modelSettings.include = input.checked;
+    updateModelOptions();
+    queueModel();
+    return;
+  }
+  const setting = input.dataset.modelOption;
+  if (setting) {
+    if (setting === 'clearance' && input.value) {
+      input.value = String(Math.round(Math.max(500, Math.min(5000, Number(input.value)))));
+    }
+    modelSettings[setting] = input.type === 'checkbox' ? input.checked : input.value;
+    if (setting === 'include' || setting === 'profile') {
+      updateModelOptions();
+      document.querySelector(`[data-model-option="${setting}"]`)?.focus();
+    }
+    queueModel();
+    return;
+  }
   if (input.id === 'source-variant') return changeDrawingVariant(input);
   if (input.id === 'clearview-file') return loadClearviewFiles(input);
   if (input.id === 'photo-file') {
@@ -853,7 +984,7 @@ app.addEventListener('keydown', (event) => {
   transformFrame(frame, frameGeometry(frame), control.dataset.frameControl, dx * step, dy * step,
     (dx || dy) * step * Math.PI / 180);
 });
-window.addEventListener('resize', () => { if (currentSign) renderArt(currentSign); });
+window.addEventListener('resize', () => { if (currentSign && !showsModel()) renderArt(currentSign); });
 render();
 loadFont().then(() => {
   updateSign();

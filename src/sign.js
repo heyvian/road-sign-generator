@@ -5,6 +5,7 @@ import catalogue from './catalogue.json';
 import manual from './manual.json';
 import scaledArrows from './scaled-arrows.json';
 import routeAssembly from './route-assembly.json';
+import { buildInstallation, installationMaterials, mountingProfiles, signSubstrate } from './installation.js';
 
 export const templates = {
   a1: {
@@ -109,7 +110,7 @@ export async function loadFont() {
 
 export function defaultsFor(template) {
   const defaults = templates[template]?.defaults;
-  return { template, size: 'standard', marker: 'auto', thickness: 3, panelWidth: '', panelHeight: '',
+  return { template, size: 'standard', marker: 'auto', thickness: '', substrate: '', panelWidth: '', panelHeight: '',
     ...(template === 'distance' ? { ...defaults, places: [...defaults.places], distances: [...defaults.distances] } : defaults) };
 }
 
@@ -364,14 +365,15 @@ function drawRouteAssembly(state, width, height, thickness, lettering) {
   const markerH = markerHeight * scaleY, tabH = tabHeight * scaleY, gap = plaqueGap * scaleY;
 
   function plaque(x, y, h, color, drawing) {
+    const panel = panels.length;
     if (drawing) {
       drawings.add(drawing.code);
       const place = (path) => path.map(([op, ...values]) => [op, ...values.map((value, i) =>
         i % 2 ? y + value * h : x + value * columnWidth)]);
       const outline = place(drawing.outline);
       panels.push([x, y, columnWidth, h, 0, outline]);
-      paths.push({ material: 'white', path: outline, depth: 0 });
-      for (const [material, path] of drawing.layers) paths.push({ material, path: place(path) });
+      paths.push({ material: 'white', path: outline, depth: 0, panel });
+      for (const [material, path] of drawing.layers) paths.push({ material, path: place(path), panel });
       return;
     }
     const radius = Math.min(h, columnWidth) * .07;
@@ -379,8 +381,8 @@ function drawRouteAssembly(state, width, height, thickness, lettering) {
     const outline = roundedRectangle(x, y, columnWidth, h, radius);
     const inner = roundedRectangle(x + edge, y + edge, columnWidth - 2 * edge, h - 2 * edge, radius - edge);
     panels.push([x, y, columnWidth, h, radius]);
-    paths.push({ material: 'white', path: outline, depth: 0 },
-      { material: color === 'green' ? 'green' : 'black', path: color === 'green' ? inner : [...outline, ...inner] });
+    paths.push({ material: 'white', path: outline, depth: 0, panel },
+      { material: color === 'green' ? 'green' : 'black', path: color === 'green' ? inner : [...outline, ...inner], panel });
   }
 
   function label(value, base, cap, x, maximum, series, color) {
@@ -388,7 +390,9 @@ function drawRouteAssembly(state, width, height, thickness, lettering) {
     const outlines = center(textPath(lettering, value, cap, 0, .11, series, matchingContrast));
     const [lo, hi] = bounds(outlines);
     const fit = Math.min(1, maximum * columnWidth / (hi - lo || 1));
-    paths.push(...outlines.map((path) => ({ material: color, path: transform(path, fit, x + columnWidth / 2, base) })));
+    paths.push(...outlines.map((path) => ({
+      material: color, path: transform(path, fit, x + columnWidth / 2, base), panel: panels.length - 1,
+    })));
   }
 
   function marker(column, x, y) {
@@ -409,7 +413,7 @@ function drawRouteAssembly(state, width, height, thickness, lettering) {
     const arrow = scaledArrows.directions[direction];
     if (!drawing && arrow) {
       const arrowW = columnWidth * .39;
-      paths.push({ material: color === 'green' ? 'white' : 'black', path: arrow.map(([op, ...values]) =>
+      paths.push({ material: color === 'green' ? 'white' : 'black', panel: panels.length - 1, path: arrow.map(([op, ...values]) =>
         [op, ...values.map((n, i) => i % 2 ? y + tabH * (.16 + n * .68) : x + (columnWidth - arrowW) / 2 + n * arrowW)]) });
     }
   }
@@ -500,7 +504,17 @@ export function makeSign(state) {
   const lettering = new Set();
   const draw = { adaptive: adaptiveSign, diagram: diagramSign, distance: distanceSign, source: sourceDrawing };
   const sign = (draw[state.template] || catalogueSign)(state, lettering);
-  return { ...sign, lettering };
+  const area = sign.panels.reduce((sum, [, , w, h, radius = sign.panelRadius || 0, outline]) => {
+    if (!outline) return sum + w * h - (4 - Math.PI) * radius * radius;
+    const [rim] = flatten(outline);
+    const doubleArea = rim?.reduce((total, [x,y], i) => {
+      const [a,b] = rim[(i+1) % rim.length];
+      return total + x*b - y*a;
+    }, 0);
+    return sum + (Math.abs(doubleArea) / 2 || w * h);
+  }, 0) / 1e6;
+  const construction = signSubstrate(sign, state, area);
+  return { ...sign, lettering, construction, thickness: construction.thickness };
 }
 
 function distanceSign(state, lettering) {
@@ -738,19 +752,22 @@ function clipToArtwork(points, width, height) {
   return points;
 }
 
-export function objFiles(sign, basename) {
-  const palette = sign.materials || materials;
+export function objFiles(sign, basename, settings) {
+  const installation = buildInstallation(sign, settings);
+  const palette = { ...(sign.materials || materials), ...installationMaterials };
   const obj = [`# ${sign.title || (sign.adaptive ? 'Alberta photo-derived guide sign' : sign.photoDerived ? 'Alberta IF-6 sign' : 'Alberta IA-101 sign')}. Units: metres. X right, Y up, Z front.`, `mtllib ${basename}.mtl`];
   if (sign.drawings?.length) obj.push(`# Alberta Traffic Sign Catalogue drawings ${sign.drawings.join(', ')}`);
+  if (installation.profile) obj.push(`# Supports: ${mountingProfiles[installation.profile].pages.map(([code]) => code).join(', ')}`);
   let nextIndex = 1;
-  function vertices(points, z) {
+  function positions(points) {
     const offset = nextIndex;
-    for (const [x, y] of points) {
+    for (const [x, y, z] of points) {
       obj.push(`v ${((x - sign.width / 2) / 1000).toFixed(7)} ${((sign.height / 2 - y) / 1000).toFixed(7)} ${(z / 1000).toFixed(7)}`);
       nextIndex++;
     }
     return offset;
   }
+  const vertices = (points, z) => positions(points.map(([x,y]) => [x,y,z]));
   function surface(path, z, fillRule) {
     const rings = flatten(path);
     const winding = rings.map((ring) => Math.sign(ring.reduce((area, [x, y], i) => {
@@ -796,32 +813,40 @@ export function objFiles(sign, basename) {
       }
     });
   }
-  obj.push('o Panel_Backing', `usemtl ${materials.aluminum.name}`);
-  for (const [x, y, width, height, radius = sign.panelRadius || 0, outline] of sign.panels) {
+  const backing = sign.construction.name.startsWith('hdo') ? palette.plywood : palette.aluminum;
+  obj.push('o Panel_Backing', `usemtl ${backing.name}`);
+  for (const [index, [x, y, width, height, radius = sign.panelRadius || 0, outline]] of sign.panels.entries()) {
     const [panel] = flatten(outline || roundedRectangle(x, y, width, height, radius));
-    const front = vertices(panel, 0);
-    const back = vertices(panel, -sign.thickness);
+    const depth = installation.panelDepths[index] ?? 0;
+    const front = vertices(panel, depth);
+    const back = vertices(panel, depth - sign.thickness);
     obj.push('f ' + panel.map((_, i) => back + i).join(' '));
     for (let i = 0; i < panel.length; i++) {
       const j = (i + 1) % panel.length;
       obj.push(`f ${front + i} ${front + j} ${back + j} ${back + i}`);
     }
   }
-  sign.paths.forEach(({ material, path, depth, fillRule }, index) => {
+  sign.paths.forEach(({ material, path, depth, fillRule, panel }, index) => {
     obj.push(`g ${material}_${index}`, `usemtl ${palette[material].name}`);
     // Separate the design layers by fractions of a millimetre to prevent z-fighting.
-    const z = depth ?? (sign.source ? 0.02 + index / Math.max(sign.paths.length, 1) * .12 : 0.02 + index * 0.002);
-    surface(path, z, fillRule);
+    const z = depth ?? (index + 1) * .025;
+    surface(path, z + (installation.panelDepths[panel] ?? 0), fillRule);
   });
+
+  for (const [i, part] of installation.parts.entries()) {
+    const start = positions(part.vertices);
+    obj.push(`o ${part.name}_${i + 1}`, `usemtl ${palette[part.material].name}`);
+    for (const face of part.faces) obj.push(`f ${face.map((index) => index + start).join(' ')}`);
+  }
 
   const mtl = Object.values(palette).map(({ name, hex }) => {
     const rgb = hex.slice(1).match(/../g).map((c) => (parseInt(c, 16) / 255).toFixed(6));
     return `newmtl ${name}\nKa 0.12 0.12 0.12\nKd ${rgb.join(' ')}\nKs 0.06 0.06 0.06\nNs 16\nd 1\nillum 2`;
   }).join('\n\n');
-  return { obj: obj.join('\n') + '\n', mtl: mtl + '\n' };
+  return { obj: obj.join('\n') + '\n', mtl: mtl + '\n', palette, ground: installation.ground };
 }
 
-export function objZip(sign, basename) {
-  const { obj, mtl } = objFiles(sign, basename);
+export function objZip(sign, basename, settings) {
+  const { obj, mtl } = objFiles(sign, basename, settings);
   return zipSync({ [`${basename}.obj`]: strToU8(obj), [`${basename}.mtl`]: strToU8(mtl) });
 }

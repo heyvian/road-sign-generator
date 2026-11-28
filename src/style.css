@@ -120,6 +120,22 @@ h1, h2, h3, p { margin: 0; }
 .measure-x span { left: 50%; top: -9px; transform: translateX(-50%); }
 .measure-y span { left: -5px; top: 50%; transform: translate(-50%, -50%) rotate(-90deg); }
 .art-controls { border-top: 1px solid #e2e8df; border-bottom: 1px solid #e2e8df; height: 47px; }
+.art-modes { min-width: 0; display: flex; align-items: center; gap: 7px; }
+.model-stage #artboard { position: absolute; inset: 0; width: 100%; height: 100%; padding: 0; }
+.model-host { width: 100%; height: 100%; display: grid; place-items: center; background: #e5ebe7; }
+.model-host > p { margin: 16px; text-align: center; font-size: 13px; color: var(--muted); }
+.model-host canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+.model-host canvas:active { cursor: grabbing; }
+.model-options { border-bottom: 1px solid var(--line); padding: 10px 13px; display: grid; gap: 8px; }
+.model-orientation { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; }
+.model-toggle { display: flex; align-items: center; gap: 7px; min-height: 26px; color: #2b4a38; font-size: 12px; font-weight: 700; }
+.model-toggle input { margin: 0; width: 15px; height: 15px; accent-color: var(--green); flex: none; }
+.model-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px,1fr)); gap: 8px; }
+.model-fields select { min-width: 0; width: 100%; min-height: 34px; border: 1px solid var(--line);
+  color: var(--ink); background: #fff; border-radius: 6px; padding: 0 6px; font-size: 12px; }
+.model-source { margin: 0; color: var(--muted); font-size: 11px; line-height: 1.55; }
+.model-source a { text-decoration: underline; text-underline-offset: 2px; margin-left: 4px; }
+.export-mount { border-top: 1px solid var(--line); margin: 10px 0 1px; padding-top: 8px; }
 .plain-button { padding: 0 10px; min-height: 32px; }
 .dimension-toggle[aria-pressed="true"] { background: #edf4eb; color: #2a5941; border-color: #dce8db; }
 .zoom-controls { display: flex; align-items: center; gap: 5px; color: #435a4b; }
@@ -295,6 +311,8 @@ dialog::backdrop { background: #14291e70; }
   .template-thumb { height: 42px; }
   .template-thumb svg { height: 33px; }
   .work-area { height: 326px; }
+  .art-controls { padding-inline: 8px; }
+  .dimension-toggle span { display: none; }
   .spec { padding: 8px 6px; }
   .spec > span { font-size: 7px; }
   .spec strong { font-size: 13px; }
@@ -315,6 +333,9 @@ dialog::backdrop { background: #14291e70; }
   .modes { gap: 3px; }
   .modes button { padding: 0 8px; gap: 5px; }
   .segmented button { padding: 3px 6px; }
+  .zoom-controls { gap: 2px; }
+  .zoom-controls #zoom-value { min-width: 31px; }
+  .zoom-controls .control-rule { display: none; }
   .photo-side { display: flex; }
   #artboard { padding-inline: 42px; }
 }

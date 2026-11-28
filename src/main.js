@@ -3,7 +3,7 @@ import '@fontsource/archivo-black/latin-400.css';
 import '@fontsource/ibm-plex-mono/400.css';
 import '@fontsource/ibm-plex-mono/500.css';
 import './style.css';
-import { clearviewSeries, defaultsFor, importClearview, installedClearview, loadFont, makeSign, objZip, routeAssemblyDimensions, svgBody, svgFile, templates } from './sign.js';
+import { clearviewSeries, defaultsFor, installedClearview, loadLettering, makeSign, objZip, routeAssemblyDimensions, svgBody, svgFile, templates } from './sign.js';
 import { installationDrawings, mountingProfiles, resolveMount } from './installation.js';
 
 const icons = {
@@ -476,7 +476,9 @@ function dialog(title, body) {
 
 function fontStatus() {
   const series = installedClearview();
-  return series.length ? `Loaded ClearviewHwy ${series.join(', ')}.` : 'Load ClearviewHwy to typeset editable legends.';
+  if (!series.length) return 'ClearviewHwy could not load. Available drawing outlines and substitute lettering are in use.';
+  return `ClearviewHwy ${series.join(', ')} loaded automatically.`
+    + (series.length < Object.keys(clearviewSeries).length ? ' Some included faces could not load.' : '');
 }
 
 function letteringSummary({ lettering }) {
@@ -493,26 +495,6 @@ function letteringSummary({ lettering }) {
     lettering.has('alternateSpacing') ? 'An alternate Clearview spacing series is in use.' : '',
     lettering.has('missing') ? 'Some characters have no available glyph.' : '',
   ].filter(Boolean).join(' ') || 'No lettering on this sign.';
-}
-
-async function loadClearviewFiles(input) {
-  const files = Array.from(input.files);
-  const errors = [];
-  for (const file of files) {
-    try {
-      await importClearview(file);
-    } catch (error) {
-      errors.push(error.message);
-    }
-  }
-  const status = document.querySelector('#clearview-status');
-  if (status) status.textContent = [fontStatus(), ...new Set(errors)].join(' ');
-  if (errors.length < files.length) {
-    const diagramPreview = document.querySelector('[data-template="diagram"] .template-thumb');
-    if (diagramPreview) diagramPreview.innerHTML = thumbnail('diagram');
-    updateSign();
-  }
-  input.value = '';
 }
 
 function referenceDialog() {
@@ -577,18 +559,14 @@ async function changeDrawingVariant(input) {
 }
 
 function letteringDialog() {
-  dialog('Sign lettering', `<p class="dialog-intro">Catalogue examples use the outlines from Alberta’s drawings. Editable legends use the matching ClearviewHwy face when loaded.</p>
+  dialog('Sign lettering', `<p class="dialog-intro">Editable guide-sign lettering uses the included ClearviewHwy faces. Fixed catalogue examples use Alberta’s original drawing outlines.</p>
     <dl class="face-list">
       <dt>5-W</dt><dd>Destinations and street names</dd>
       <dt>5-W-R</dt><dd>Destinations on distance boards</dd>
       <dt>4-W</dt><dd>Directions, distances and exit numbers</dd>
       <dt>3-B</dt><dd>Dark route numerals</dd>
     </dl>
-    <label class="field font-picker">Import licensed ClearviewHwy files
-      <input id="clearview-file" type="file" accept=".otf,.ttf,.woff,.zip" multiple aria-describedby="clearview-status clearview-help">
-    </label>
-    <p id="clearview-status" class="lettering-summary" aria-live="polite">${fontStatus()}</p>
-    <p id="clearview-help" class="dialog-intro">Choose OTF, TTF, WOFF or a ZIP. Fonts stay in this tab until you reload.</p>
+    <p class="dialog-intro">${fontStatus()}</p>
     <a class="dialog-option" href="https://www.clearviewhwy.com/home/clearview-type-system-display/" target="_blank" rel="noopener"><span>${icon('book',20)}</span><div><strong>ClearviewHwy font licensing</strong><small>Terminal Design</small></div>${icon('external',16)}</a>`);
 }
 
@@ -817,7 +795,6 @@ app.addEventListener('change', (event) => {
     return;
   }
   if (input.id === 'source-variant') return changeDrawingVariant(input);
-  if (input.id === 'clearview-file') return loadClearviewFiles(input);
   if (input.id === 'photo-file') {
     if (input.files[0]) loadPhoto(input.files[0]);
   }
@@ -998,10 +975,4 @@ app.addEventListener('keydown', (event) => {
     (dx || dy) * step * Math.PI / 180);
 });
 window.addEventListener('resize', () => { if (currentSign && !showsModel()) renderArt(currentSign); });
-render();
-loadFont().then(() => {
-  updateSign();
-  document.querySelectorAll('[data-template]').forEach((button) => {
-    button.querySelector('.template-thumb').innerHTML = thumbnail(button.dataset.template);
-  });
-}).catch((err) => toast(err.message));
+loadLettering().then(render);

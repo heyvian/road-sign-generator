@@ -238,8 +238,7 @@ dialog { width: min(440px, calc(100vw - 32px)); border: 1px solid var(--line); b
 dialog::backdrop { background: #14291e70; }
 .dialog-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 5px; }
 .dialog-heading h2 { font-size: 20px; letter-spacing: -.055em; }
-.font-picker { margin: 12px 0 6px; }
-.font-picker input { height: auto; padding: 7px; }
+.startup-status { width: min(100% - 48px, 1550px); margin: 28px auto; color: var(--muted); font-size: 14px; }
 .dialog-intro { color: var(--muted); font-size: 12px; margin-bottom: 12px; }
 #clearview-help { margin-top: 5px; }
 .face-list { display: grid; grid-template-columns: auto 1fr; gap: 7px 12px; margin: 0; padding: 10px;

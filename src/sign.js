@@ -1,6 +1,10 @@
 import earcut from 'earcut';
-import { zipSync, unzipSync, strToU8 } from 'fflate';
+import { zipSync, strToU8 } from 'fflate';
 import fontUrl from '@fontsource/barlow-semi-condensed/files/barlow-semi-condensed-latin-600-normal.woff?url';
+import clearview5W from './fonts/ClearviewHwy5W.ttf?url';
+import clearview5WR from './fonts/ClearviewHwy5WR.ttf?url';
+import clearview4W from './fonts/ClearviewHwy4W.ttf?url';
+import clearview3B from './fonts/ClearviewHwy3B.ttf?url';
 import catalogue from './catalogue.json';
 import manual from './manual.json';
 import scaledArrows from './scaled-arrows.json';
@@ -66,54 +70,17 @@ export function installedClearview() {
   return Object.keys(clearviewSeries).filter((key) => clearviewFonts.has(key)).map((key) => clearviewSeries[key]);
 }
 
-const maxFontBytes = 5 * 1024 * 1024;
-
-function clearviewKey(face) {
-  const names = ['fullName', 'postScriptName', 'fontFamily'].map((name) => face.getEnglishName(name) || '');
-  const variant = names.map((name) => name.match(/Clearview\s*Hwy[®\s_-]*([345])[-_\s]*([WB])(?:[-_\s]*(R))?$/i))
-    .find(Boolean);
-  const series = variant && variant.slice(1).filter(Boolean).join('-').toUpperCase();
-  return Object.keys(clearviewSeries).find((key) => clearviewSeries[key] === series);
-}
-
-export async function importClearview(file) {
-  if (file.size > maxFontBytes) throw new Error('Choose a font file or ZIP under 5 MB.');
-  const { default: opentype } = await import('opentype.js');
-  const bytes = await file.arrayBuffer();
-  const isZip = /\.zip$/i.test(file.name);
-  let files = [new Uint8Array(bytes)];
-  if (isZip) {
-    let total = 0;
-    try {
-      files = Object.values(unzipSync(new Uint8Array(bytes), {
-        filter(entry) {
-          if (!/\.(otf|ttf|woff)$/i.test(entry.name) || entry.originalSize <= 0) return false;
-          total += entry.originalSize;
-          if (total > maxFontBytes) throw new Error('Archive exceeds limit.');
-          return true;
-        },
-      }));
-    } catch {
-      throw new Error('Choose a readable ZIP containing under 5 MB of font files.');
-    }
-  }
-  const faces = new Map();
-  for (const data of files) {
-    try {
-      const face = opentype.parse(data.slice().buffer);
-      const key = clearviewKey(face);
-      if (key) faces.set(key, face);
-    } catch {
-      if (!isZip) throw new Error('Choose a ClearviewHwy OTF, TTF, WOFF, or ZIP file.');
-    }
-  }
-  if (!faces.size) throw new Error('Choose ClearviewHwy 5-W, 5-W-R, 4-W, or 3-B files, or a ZIP that contains them.');
-  for (const [key, face] of faces) clearviewFonts.set(key, face);
-}
-export async function loadFont() {
-  const [{ default: opentype }, response] = await Promise.all([import('opentype.js'), fetch(fontUrl)]);
-  if (!response.ok) throw new Error('The lettering font could not be loaded.');
-  font = opentype.parse(await response.arrayBuffer());
+export async function loadLettering() {
+  const parser = import('opentype.js');
+  const files = { dest: clearview5W, distanceDest: clearview5WR, small: clearview4W,
+    routes: clearview3B, fallback: fontUrl };
+  await Promise.allSettled(Object.entries(files).map(async ([role, url]) => {
+    const [{ default: opentype }, response] = await Promise.all([parser, fetch(url)]);
+    if (!response.ok) throw new Error(`Could not load ${role} lettering.`);
+    const face = opentype.parse(await response.arrayBuffer());
+    if (role === 'fallback') font = face;
+    else clearviewFonts.set(role, face);
+  }));
 }
 
 export function defaultsFor(template) {
